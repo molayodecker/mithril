@@ -1,7 +1,13 @@
 -- Inbox rows the mobile app reads for the message list and the unread badge.
 -- Unread messages are those sent by the other person and not yet marked read.
+-- Drop first: CREATE OR REPLACE cannot insert columns ahead of last_message_text
+-- on a view that already exists.
 
-CREATE OR REPLACE VIEW public.conversation_list
+BEGIN;
+
+DROP VIEW IF EXISTS public.conversation_list;
+
+CREATE VIEW public.conversation_list
 WITH (security_invoker = true) AS
 SELECT
   c.id,
@@ -46,3 +52,5 @@ EXCEPTION
     NULL;
 END
 $$;
+
+COMMIT;
