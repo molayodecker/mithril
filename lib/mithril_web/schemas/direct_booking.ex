@@ -172,9 +172,30 @@ defmodule MithrilWeb.Schemas.DirectBooking do
     })
   end
 
+  defmodule HousekeeperCheckout do
+    require OpenApiSpex
+    alias OpenApiSpex.Schema
+
+    OpenApiSpex.schema(%{
+      title: "DirectHousekeeperCheckout",
+      type: :object,
+      description:
+        "One-time Housekeeper visit. Mithril prices this with compute_housekeeper_pricing. The customer budget is the payable amount.",
+      properties: %{
+        budgetMajor: %Schema{type: :number, minimum: 1},
+        frequency: %Schema{type: :string, enum: ~w(once)},
+        visitLength: %Schema{type: :string, enum: ~w(half_day full_day custom live_in)},
+        selectedDayCount: %Schema{type: :integer, nullable: true, minimum: 1, maximum: 7},
+        durationHours: %Schema{type: :number, nullable: true, minimum: 1, maximum: 24}
+      },
+      required: [:budgetMajor, :frequency, :visitLength]
+    })
+  end
+
   defmodule BookingPricingRequest do
     require OpenApiSpex
     alias MithrilWeb.Schemas.DirectBooking.FamilyCareCheckout
+    alias MithrilWeb.Schemas.DirectBooking.HousekeeperCheckout
     alias MithrilWeb.Schemas.DirectBooking.PetCareCheckout
     alias OpenApiSpex.Schema
 
@@ -206,7 +227,8 @@ defmodule MithrilWeb.Schemas.DirectBooking do
           description: "When false, booking cover is omitted from the price. Defaults to true."
         },
         familyCare: FamilyCareCheckout,
-        petCare: PetCareCheckout
+        petCare: PetCareCheckout,
+        housekeeper: HousekeeperCheckout
       },
       required: [:serviceId, :cleanerId, :scheduledDate, :durationHours]
     })
@@ -266,6 +288,7 @@ defmodule MithrilWeb.Schemas.DirectBooking do
   defmodule CreateBookingRequest do
     require OpenApiSpex
     alias MithrilWeb.Schemas.DirectBooking.FamilyCareCheckout
+    alias MithrilWeb.Schemas.DirectBooking.HousekeeperCheckout
     alias MithrilWeb.Schemas.DirectBooking.PetCareCheckout
     alias OpenApiSpex.Schema
 
@@ -346,7 +369,8 @@ defmodule MithrilWeb.Schemas.DirectBooking do
             "When false, booking cover is omitted from the price and the saved booking. Defaults to true."
         },
         familyCare: FamilyCareCheckout,
-        petCare: PetCareCheckout
+        petCare: PetCareCheckout,
+        housekeeper: HousekeeperCheckout
       },
       required: [
         :serviceId,
@@ -362,6 +386,7 @@ defmodule MithrilWeb.Schemas.DirectBooking do
   defmodule ReplaceUnpaidBookingRequest do
     require OpenApiSpex
     alias MithrilWeb.Schemas.DirectBooking.FamilyCareCheckout
+    alias MithrilWeb.Schemas.DirectBooking.HousekeeperCheckout
     alias MithrilWeb.Schemas.DirectBooking.PetCareCheckout
     alias OpenApiSpex.Schema
 
@@ -440,7 +465,8 @@ defmodule MithrilWeb.Schemas.DirectBooking do
             "When false, booking cover is omitted from the price and the saved booking. Defaults to true."
         },
         familyCare: FamilyCareCheckout,
-        petCare: PetCareCheckout
+        petCare: PetCareCheckout,
+        housekeeper: HousekeeperCheckout
       },
       required: [
         :serviceId,

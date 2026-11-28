@@ -228,7 +228,9 @@ defmodule Mithril.DirectBookingsTest do
       Application.put_env(:mithril, :direct_client_bookings, previous)
     end)
 
-    Repo.query!("DROP FUNCTION IF EXISTS public.validate_booking_timeslot_24h(text, numeric, date, text)")
+    Repo.query!(
+      "DROP FUNCTION IF EXISTS public.validate_booking_timeslot_24h(text, numeric, date, text)"
+    )
 
     Repo.query!("""
     CREATE FUNCTION public.validate_booking_timeslot_24h(
@@ -302,7 +304,9 @@ defmodule Mithril.DirectBookingsTest do
       Application.put_env(:mithril, :direct_client_bookings, previous)
     end)
 
-    Repo.query!("DROP FUNCTION IF EXISTS public.validate_booking_timeslot_24h(text, numeric, date, text)")
+    Repo.query!(
+      "DROP FUNCTION IF EXISTS public.validate_booking_timeslot_24h(text, numeric, date, text)"
+    )
 
     Repo.query!("""
     CREATE FUNCTION public.validate_booking_timeslot_24h(
@@ -450,6 +454,178 @@ defmodule Mithril.DirectBookingsTest do
 
     assert Decimal.compare(duration, 12) == :eq
     assert version == "pet_care_v1"
+  end
+
+  test "one-time housekeeper checkout stores the customer budget and visit length" do
+    previous = Application.get_env(:mithril, :direct_client_bookings, false)
+    Application.put_env(:mithril, :direct_client_bookings, true)
+
+    on_exit(fn ->
+      Application.put_env(:mithril, :direct_client_bookings, previous)
+    end)
+
+    assert {:error,
+            {:invalid_request, "Recurring Housekeeper is not available yet. Choose Just once."}} =
+             DirectBookings.create_customer_booking(Ecto.UUID.generate(), %{
+               "serviceId" => 34,
+               "cleanerId" => Ecto.UUID.generate(),
+               "scheduledDate" => Date.to_iso8601(Date.add(Date.utc_today(), 3)),
+               "scheduledTime" => "09:00",
+               "durationHours" => 8,
+               "address" => "East Legon, Accra",
+               "timezone" => "Africa/Accra",
+               "recurrenceInterval" => "weekly",
+               "housekeeper" => %{
+                 "budgetMajor" => 150,
+                 "frequency" => "once",
+                 "visitLength" => "full_day"
+               }
+             })
+
+    Repo.query!(
+      "DROP FUNCTION IF EXISTS public.validate_booking_timeslot_24h(text, numeric, date, text)"
+    )
+
+    Repo.query!("""
+    CREATE FUNCTION public.validate_booking_timeslot_24h(
+      text, numeric, date, text
+    ) RETURNS boolean
+    LANGUAGE sql AS $$ SELECT false $$
+    """)
+
+    Repo.query!("""
+    DROP FUNCTION IF EXISTS public.compute_housekeeper_pricing(
+      integer, numeric, date, text, integer, text, numeric
+    )
+    """)
+
+    Repo.query!("""
+    CREATE FUNCTION public.compute_housekeeper_pricing(
+      p_service_id integer,
+      p_budget_major numeric,
+      p_scheduled_date date,
+      p_frequency text,
+      p_selected_day_count integer,
+      p_visit_length text,
+      p_duration_hours numeric
+    ) RETURNS TABLE (
+      pricing_version text,
+      currency text,
+      visit_length text,
+      budget_major numeric,
+      duration_hours numeric,
+      work_rate_ghs_per_hour numeric,
+      billable_days integer,
+      subtotal_major numeric,
+      subtotal_labor_major numeric,
+      platform_fee_major numeric,
+      booking_cover_major numeric,
+      core_amount_minor integer,
+      same_day_surcharge_minor integer,
+      weekend_surcharge_minor integer,
+      recurring_discount_minor integer,
+      final_amount_minor integer,
+      recurring_amount_minor integer,
+      first_charge_amount_minor integer,
+      discount_rate_bps integer,
+      is_same_day boolean,
+      is_weekend boolean,
+      supplies_option text,
+      supplies_allowance_minor integer,
+      cleaner_earnings_minor integer
+    )
+    LANGUAGE sql AS $$
+      SELECT
+        'housekeeper_v1',
+        'GHS',
+        p_visit_length,
+        150::numeric,
+        8::numeric,
+        18.75::numeric,
+        1,
+        150::numeric,
+        150::numeric,
+        22.5::numeric,
+        0::numeric,
+        15000,
+        0,
+        0,
+        0,
+        15000,
+        15000,
+        15000,
+        0,
+        false,
+        false,
+        'customer_provided',
+        0,
+        12750
+    $$
+    """)
+
+    customer_id = Ecto.UUID.generate()
+    cleaner_id = Ecto.UUID.generate()
+
+    Repo.query!(
+      """
+      INSERT INTO public.users (id, email, status)
+      VALUES ($1, 'housekeeper-customer@example.com', 'active'),
+             ($2, 'housekeeper-cleaner@example.com', 'active')
+      """,
+      [Ecto.UUID.dump!(customer_id), Ecto.UUID.dump!(cleaner_id)]
+    )
+
+    Repo.query!(
+      "INSERT INTO public.service_types (id, name, specialty_slug) VALUES (34, 'Housekeeper', 'housekeeper')"
+    )
+
+    Repo.query!(
+      """
+      INSERT INTO public.cleaner_data (
+        user_id, verified, status, hourly_rate, specialties
+      ) VALUES ($1, true, 'active', 50, ARRAY['housekeeper'])
+      """,
+      [Ecto.UUID.dump!(cleaner_id)]
+    )
+
+    params = %{
+      "serviceId" => 34,
+      "cleanerId" => cleaner_id,
+      "scheduledDate" => Date.to_iso8601(Date.add(Date.utc_today(), 3)),
+      "scheduledTime" => "09:00",
+      "durationHours" => 8,
+      "address" => "East Legon, Accra",
+      "timezone" => "Africa/Accra",
+      "includeBookingCover" => false,
+      "idempotencyKey" => "housekeeper-once-1",
+      "specialInstructions" => "Budget: GH₵150\nVisit: Full day",
+      "housekeeper" => %{
+        "budgetMajor" => 150,
+        "frequency" => "once",
+        "visitLength" => "full_day",
+        "selectedDayCount" => nil,
+        "durationHours" => nil
+      }
+    }
+
+    assert {:ok, created} = DirectBookings.create_customer_booking(customer_id, params)
+    assert created.amountMinor == 15_000
+    refute Map.has_key?(created, :subscriptionId)
+
+    assert [[duration, version, amount, instructions]] =
+             Repo.query!(
+               """
+               SELECT duration_hours, pricing_version, final_amount_minor, special_instructions
+               FROM public.bookings
+               WHERE id = $1
+               """,
+               [Ecto.UUID.dump!(created.id)]
+             ).rows
+
+    assert Decimal.compare(duration, 8) == :eq
+    assert version == "housekeeper_v1"
+    assert amount == 15_000
+    assert instructions =~ "Budget: GH₵150"
   end
 
   test "family care checkout stores the day-rate price and the visit notes" do

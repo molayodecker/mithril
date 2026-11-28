@@ -171,6 +171,7 @@ defmodule Mithril.DirectBookings do
                  :ok <- validate_turnover_context(customer_id, input, pricing),
                  :ok <- assert_family_care_visits(input, pricing),
                  :ok <- assert_pet_care_visits(input, pricing),
+                 :ok <- assert_housekeeper_visits(input, pricing),
                  :ok <- validate_timeslot(input, pricing),
                  :ok <- validate_cleaner_availability(input, pricing, nil),
                  :ok <- ensure_customer_profile(customer_id),
@@ -1048,16 +1049,21 @@ defmodule Mithril.DirectBookings do
     with {:ok, service} <- service_details(input.service_id) do
       family_care = Map.get(input, :family_care)
       pet_care = Map.get(input, :pet_care)
+      housekeeper = Map.get(input, :housekeeper)
 
       cond do
-        service.family_care? and is_map(family_care) and is_nil(pet_care) ->
+        service.family_care? and is_map(family_care) and is_nil(pet_care) and
+            is_nil(housekeeper) ->
           compute_family_care_checkout_pricing(input, family_care)
 
-        service.pet_care? and is_map(pet_care) and is_nil(family_care) ->
+        service.pet_care? and is_map(pet_care) and is_nil(family_care) and is_nil(housekeeper) ->
           compute_pet_care_checkout_pricing(input, pet_care)
 
-        not service.family_care? and not service.pet_care? and is_nil(family_care) and
-            is_nil(pet_care) ->
+        service.housekeeper? and is_map(housekeeper) and is_nil(family_care) and is_nil(pet_care) ->
+          compute_housekeeper_checkout_pricing(input)
+
+        not service.family_care? and not service.pet_care? and not service.housekeeper? and
+          is_nil(family_care) and is_nil(pet_care) and is_nil(housekeeper) ->
           compute_standard_pricing(input)
 
         true ->
@@ -1275,6 +1281,130 @@ defmodule Mithril.DirectBookings do
     end
   end
 
+  defp compute_housekeeper_checkout_pricing(input) do
+    care = input.housekeeper
+
+    case Repo.query(
+           """
+           SELECT
+             pricing_version,
+             currency,
+             visit_length,
+             budget_major,
+             duration_hours,
+             work_rate_ghs_per_hour,
+             billable_days,
+             subtotal_major,
+             subtotal_labor_major,
+             platform_fee_major,
+             booking_cover_major,
+             core_amount_minor,
+             same_day_surcharge_minor,
+             weekend_surcharge_minor,
+             recurring_discount_minor,
+             final_amount_minor,
+             recurring_amount_minor,
+             first_charge_amount_minor,
+             discount_rate_bps,
+             is_same_day,
+             is_weekend,
+             supplies_option,
+             supplies_allowance_minor,
+             cleaner_earnings_minor
+           FROM public.compute_housekeeper_pricing(
+             $1::integer,
+             $2::numeric,
+             $3::date,
+             $4::text,
+             $5::integer,
+             $6::text,
+             $7::numeric
+           )
+           """,
+           [
+             input.service_id,
+             care.budget_major,
+             input.scheduled_date,
+             care.frequency,
+             care.selected_day_count,
+             care.visit_length,
+             care.duration_hours
+           ]
+         ) do
+      {:ok,
+       %{
+         rows: [
+           [
+             version,
+             currency,
+             visit_length,
+             budget_major,
+             duration,
+             work_rate,
+             billable_days,
+             subtotal_major,
+             subtotal_labor,
+             platform_fee,
+             booking_cover,
+             core_minor,
+             same_day_surcharge,
+             weekend_surcharge,
+             recurring_discount,
+             final_minor,
+             recurring_minor,
+             first_minor,
+             discount_bps,
+             same_day,
+             weekend,
+             supplies_option,
+             supplies_allowance,
+             earnings
+           ]
+         ]
+       }}
+      when is_integer(billable_days) and billable_days >= 1 ->
+        {:ok,
+         %{
+           "pricingVersion" => version,
+           "currency" => currency,
+           "visitLength" => visit_length,
+           "budgetMajor" => budget_major,
+           "durationHours" => duration,
+           "workRateGhsPerHour" => work_rate,
+           "billableDays" => billable_days,
+           "subtotalMajor" => subtotal_major,
+           "subtotalLaborMajor" => subtotal_labor,
+           "platformFeeMajor" => platform_fee,
+           "bookingCoverMajor" => booking_cover,
+           "coreAmountMinor" => core_minor,
+           "sameDaySurchargeMinor" => same_day_surcharge,
+           "weekendSurchargeMinor" => weekend_surcharge,
+           "recurringDiscountMinor" => recurring_discount,
+           "finalAmountMinor" => final_minor,
+           "recurringAmountMinor" => recurring_minor,
+           "firstChargeAmountMinor" => first_minor,
+           "discountRateBps" => discount_bps,
+           "isSameDay" => same_day,
+           "isWeekend" => weekend,
+           "suppliesOption" => supplies_option || "customer_provided",
+           "suppliesAllowanceMinor" => supplies_allowance || 0,
+           "cleanerEarningsMinor" => earnings,
+           "includeBookingCover" => false
+         }}
+
+      {:ok, %{rows: []}} ->
+        {:error, :pricing_unavailable}
+
+      {:error, %Postgrex.Error{postgres: %{code: :raise_exception, message: message}}}
+      when is_binary(message) and message != "" ->
+        {:error, {:invalid_request, message}}
+
+      {:error, error} ->
+        Logger.warning("Housekeeper booking pricing failed: #{inspect(error)}")
+        {:error, :pricing_unavailable}
+    end
+  end
+
   defp include_booking_cover?(input) do
     Map.get(input, :include_booking_cover, true) != false
   end
@@ -1288,7 +1418,8 @@ defmodule Mithril.DirectBookings do
                   COALESCE(
                     st.specialty_slug IN ('pet_sitting', 'dog_walking', 'feeding_checkins'),
                     false
-                  )
+                  ),
+                  COALESCE(st.specialty_slug = 'housekeeper', false)
            FROM public.service_types st
            LEFT JOIN public.service_categories sc ON sc.id = st.category_id
            WHERE st.id = $1 AND st.active = true
@@ -1296,14 +1427,15 @@ defmodule Mithril.DirectBookings do
            """,
            [service_id]
          ) do
-      {:ok, %{rows: [[name, specialty_slug, family_care?, pet_care?]]}}
+      {:ok, %{rows: [[name, specialty_slug, family_care?, pet_care?, housekeeper?]]}}
       when is_binary(specialty_slug) and specialty_slug != "" ->
         {:ok,
          %{
            name: name,
            specialty_slug: specialty_slug,
            family_care?: family_care?,
-           pet_care?: pet_care?
+           pet_care?: pet_care?,
+           housekeeper?: housekeeper?
          }}
 
       {:ok, %{rows: _}} ->
@@ -1349,8 +1481,10 @@ defmodule Mithril.DirectBookings do
   # The visit still has to start in the future.
   defp family_care_day_rate?(%{family_care: care}, _pricing) when is_map(care), do: true
   defp family_care_day_rate?(%{pet_care: care}, _pricing) when is_map(care), do: true
+  defp family_care_day_rate?(%{housekeeper: care}, _pricing) when is_map(care), do: true
   defp family_care_day_rate?(_input, %{"pricingVersion" => "family_care_v1"}), do: true
   defp family_care_day_rate?(_input, %{"pricingVersion" => "pet_care_v1"}), do: true
+  defp family_care_day_rate?(_input, %{"pricingVersion" => "housekeeper_v1"}), do: true
   defp family_care_day_rate?(_input, _pricing), do: false
 
   defp validate_family_care_start(input) do
@@ -1906,10 +2040,15 @@ defmodule Mithril.DirectBookings do
   defp merge_reschedule_schedule(path, booking, input) do
     duration_hours =
       case path do
-        :paid -> booking.duration_hours
-        :unpaid when booking.pricing_version in ["family_care_v1", "pet_care_v1"] ->
+        :paid ->
           booking.duration_hours
-        :unpaid -> input.duration_hours || booking.duration_hours
+
+        :unpaid
+        when booking.pricing_version in ["family_care_v1", "pet_care_v1", "housekeeper_v1"] ->
+          booking.duration_hours
+
+        :unpaid ->
+          input.duration_hours || booking.duration_hours
       end
 
     %{
@@ -1943,7 +2082,7 @@ defmodule Mithril.DirectBookings do
   end
 
   defp reschedule_pricing(:unpaid, %{pricing_version: version} = booking, _schedule)
-       when version in ["family_care_v1", "pet_care_v1"] do
+       when version in ["family_care_v1", "pet_care_v1", "housekeeper_v1"] do
     {:ok, reschedule_timeslot_quote(booking)}
   end
 
@@ -1969,7 +2108,7 @@ defmodule Mithril.DirectBookings do
          _pricing,
          customer_id
        )
-       when version in ["family_care_v1", "pet_care_v1"] do
+       when version in ["family_care_v1", "pet_care_v1", "housekeeper_v1"] do
     update_reschedule_schedule(booking, schedule, customer_id, :unpaid)
   end
 
@@ -2322,8 +2461,10 @@ defmodule Mithril.DirectBookings do
          {:ok, include_booking_cover} <- boolean_param(params["includeBookingCover"], true),
          {:ok, family_care} <- optional_family_care(params),
          {:ok, pet_care} <- optional_pet_care(params),
+         {:ok, housekeeper} <- optional_housekeeper(params),
          :ok <- validate_family_care_visit(family_care, recurrence_interval),
-         :ok <- validate_pet_care_visit(pet_care, recurrence_interval) do
+         :ok <- validate_pet_care_visit(pet_care, recurrence_interval),
+         :ok <- validate_housekeeper_visit(housekeeper, recurrence_interval) do
       {:ok,
        %{
          service_id: service_id,
@@ -2334,7 +2475,8 @@ defmodule Mithril.DirectBookings do
          recurrence_interval: recurrence_interval,
          include_booking_cover: include_booking_cover,
          family_care: family_care,
-         pet_care: pet_care
+         pet_care: pet_care,
+         housekeeper: housekeeper
        }}
     else
       {:error, {:invalid_request, message}} = error when is_binary(message) -> error
@@ -2922,6 +3064,61 @@ defmodule Mithril.DirectBookings do
     do: {:ok, value}
 
   defp pet_care_pet_count(_), do: :error
+
+  @housekeeper_visit_lengths ~w(half_day full_day custom live_in)
+
+  defp optional_housekeeper(%{"housekeeper" => nil}), do: {:ok, nil}
+
+  defp optional_housekeeper(%{"housekeeper" => value}) when is_map(value),
+    do: parse_housekeeper(value)
+
+  defp optional_housekeeper(%{"housekeeper" => _}), do: {:error, :invalid_request}
+
+  defp optional_housekeeper(_params), do: {:ok, nil}
+
+  defp validate_housekeeper_visit(nil, _recurrence_interval), do: :ok
+
+  defp validate_housekeeper_visit(%{frequency: "once"}, nil), do: :ok
+
+  defp validate_housekeeper_visit(_care, _recurrence_interval),
+    do:
+      {:error,
+       {:invalid_request, "Recurring Housekeeper is not available yet. Choose Just once."}}
+
+  defp assert_housekeeper_visits(%{housekeeper: nil}, _pricing), do: :ok
+
+  defp assert_housekeeper_visits(%{housekeeper: %{frequency: "once"}}, %{"billableDays" => 1}),
+    do: :ok
+
+  defp assert_housekeeper_visits(%{housekeeper: care}, _pricing) when is_map(care),
+    do: {:error, :invalid_request}
+
+  defp assert_housekeeper_visits(_input, _pricing), do: :ok
+
+  defp parse_housekeeper(value) do
+    with {:ok, budget_major} <- positive_number(value["budgetMajor"]),
+         {:ok, frequency} <- housekeeper_frequency(value["frequency"]),
+         {:ok, visit_length} <- housekeeper_visit_length(value["visitLength"]),
+         {:ok, selected_day_count} <- optional_selected_day_count(value["selectedDayCount"]),
+         {:ok, duration_hours} <- optional_non_negative_number(value["durationHours"]) do
+      {:ok,
+       %{
+         budget_major: budget_major,
+         frequency: frequency,
+         visit_length: visit_length,
+         selected_day_count: selected_day_count,
+         duration_hours: duration_hours
+       }}
+    else
+      _ -> {:error, :invalid_request}
+    end
+  end
+
+  defp housekeeper_frequency("once"), do: {:ok, "once"}
+  defp housekeeper_frequency(_), do: :error
+
+  defp housekeeper_visit_length(value) when value in @housekeeper_visit_lengths, do: {:ok, value}
+  defp housekeeper_visit_length(_), do: :error
 
   defp assert_family_care_visits(%{family_care: nil}, _pricing), do: :ok
 

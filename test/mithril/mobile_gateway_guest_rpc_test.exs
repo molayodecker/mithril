@@ -36,6 +36,10 @@ defmodule Mithril.MobileGatewayGuestRpcTest do
     assert "compute_pet_care_pricing" in MobileGateway.guest_rpc_names()
   end
 
+  test "housekeeper pricing is readable before sign-in" do
+    assert "compute_housekeeper_pricing" in MobileGateway.guest_rpc_names()
+  end
+
   test "public booking pricing hides compensation and margin fields" do
     payload = [
       %{
@@ -56,6 +60,13 @@ defmodule Mithril.MobileGatewayGuestRpcTest do
               [%{"final_amount_minor" => 12_000, "details" => %{"customer_total" => 12_000}}]}
 
     assert MobileGateway.sanitize_guest_rpc_result({:ok, payload}, "compute_pet_care_pricing") ==
+             {:ok,
+              [%{"final_amount_minor" => 12_000, "details" => %{"customer_total" => 12_000}}]}
+
+    assert MobileGateway.sanitize_guest_rpc_result(
+             {:ok, payload},
+             "compute_housekeeper_pricing"
+           ) ==
              {:ok,
               [%{"final_amount_minor" => 12_000, "details" => %{"customer_total" => 12_000}}]}
 

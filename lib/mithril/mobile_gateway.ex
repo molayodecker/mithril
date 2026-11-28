@@ -74,6 +74,7 @@ defmodule Mithril.MobileGateway do
     compute_booking_pricing
     compute_family_care_pricing
     compute_pet_care_pricing
+    compute_housekeeper_pricing
     compute_extra_task_labor_quotes
     get_active_pricing_rule
     get_ai_match_settings
@@ -135,7 +136,12 @@ defmodule Mithril.MobileGateway do
 
   @doc false
   def sanitize_guest_rpc_result({:ok, result}, name)
-      when name in ["compute_booking_pricing", "compute_family_care_pricing", "compute_pet_care_pricing"] do
+      when name in [
+             "compute_booking_pricing",
+             "compute_family_care_pricing",
+             "compute_pet_care_pricing",
+             "compute_housekeeper_pricing"
+           ] do
     {:ok, strip_private_pricing_fields(result)}
   end
 
