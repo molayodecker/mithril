@@ -2,13 +2,16 @@ defmodule Mithril.BookingCustomerReminder.Delivery do
   @moduledoc false
 
   alias Mithril.BookingCustomerReminder.Schedule
+  alias Mithril.DbUuid
   alias Mithril.Notifications.ExpoPush
   alias Mithril.Notifications.SendNotification
   alias Mithril.Repo
 
   @spec notify(map(), map(), :customer | :cleaner, Schedule.reminder_stage(), keyword()) :: map()
   def notify(row, recipient, recipient_type, stage, opts \\ []) do
-    booking_id = to_string(row["id"])
+    # Raw Repo.query results return uuid columns as 16-byte binaries; encode them
+    # to canonical strings before they are interpolated or serialized to JSON.
+    booking_id = DbUuid.encode(row["id"])
     recipient_id = recipient[:user_id]
 
     date_combined =
@@ -91,7 +94,7 @@ defmodule Mithril.BookingCustomerReminder.Delivery do
            RETURNING id
            """,
            [
-             user_id,
+             DbUuid.dump!(user_id),
              title,
              message,
              dedupe_key,
@@ -122,7 +125,7 @@ defmodule Mithril.BookingCustomerReminder.Delivery do
            UNION ALL
            SELECT expo_push_token AS token FROM public.cleaner_devices WHERE cleaner_id = $1::uuid
            """,
-           [user_id]
+           [DbUuid.dump!(user_id)]
          ) do
       {:ok, %{rows: rows}} ->
         rows
@@ -136,7 +139,10 @@ defmodule Mithril.BookingCustomerReminder.Delivery do
   end
 
   defp load_push_tokens(user_id, :customer) do
-    case Repo.query("SELECT token FROM public.device_tokens WHERE user_id = $1::uuid", [user_id]) do
+    case Repo.query(
+           "SELECT token FROM public.device_tokens WHERE user_id = $1::uuid",
+           [DbUuid.dump!(user_id)]
+         ) do
       {:ok, %{rows: rows}} ->
         rows
         |> Enum.map(fn [token] -> token end)
@@ -184,7 +190,7 @@ defmodule Mithril.BookingCustomerReminder.Delivery do
       body = %{
         "template" => "booking_reminder",
         "channel" => channel,
-        "userId" => recipient[:user_id],
+        "userId" => DbUuid.encode(recipient[:user_id]),
         "bookingId" => booking_id,
         "messageType" => message_type,
         "smsFallbackToWhatsapp" => true,
