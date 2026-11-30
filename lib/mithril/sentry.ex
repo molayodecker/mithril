@@ -2,6 +2,17 @@ defmodule Mithril.Sentry do
   @moduledoc false
 
   @ignored_paths ["/health", "/ready", "/metrics"]
+
+  @doc false
+  def logger_capture_config do
+    [
+      capture_log_messages: true,
+      capture_level: :error,
+      capture_metadata: [:request_id],
+      capture_excluded_domains: [:cowboy, :bandit]
+    ]
+  end
+
   @webhook_headers ~w(
     stripe-signature
     x-paystack-signature

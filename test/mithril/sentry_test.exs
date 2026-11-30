@@ -12,6 +12,16 @@ defmodule Mithril.SentryTest do
     assert Mithril.Sentry.traces_sampler(context("/auth/login")) == 1.0
   end
 
+  test "sends Logger.error to Sentry and leaves lower levels alone" do
+    config = Mithril.Sentry.logger_capture_config()
+
+    assert config[:capture_log_messages]
+    assert config[:capture_level] == :error
+    assert config[:capture_metadata] == [:request_id]
+    assert :cowboy in config[:capture_excluded_domains]
+    assert :bandit in config[:capture_excluded_domains]
+  end
+
   test "reports an Oban error only on the final attempt" do
     refute Mithril.Sentry.report_oban_error?(nil, %Attempt{attempt: 1, max_attempts: 3})
     assert Mithril.Sentry.report_oban_error?(nil, %Attempt{attempt: 3, max_attempts: 3})
