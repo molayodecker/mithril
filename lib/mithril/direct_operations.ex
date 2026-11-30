@@ -229,7 +229,7 @@ defmodule Mithril.DirectOperations do
   def approve_cleaner_application(user_id, application_id) do
     with {:ok, actor_uid} <- dump_uuid(user_id),
          {:ok, app_id} <- dump_uuid(application_id),
-         :ok <- require_admin(actor_uid) do
+         :ok <- Direct.require_admin(actor_uid) do
       case Repo.query("SELECT public.approve_cleaner_application($1::uuid)", [app_id]) do
         {:ok, %{rows: [[result]]}} ->
           bonus = AccountCompletionBonus.credit_if_offered(user_id, application_id)
