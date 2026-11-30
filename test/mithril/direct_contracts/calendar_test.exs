@@ -22,6 +22,16 @@ defmodule Mithril.DirectContracts.CalendarTest do
     assert Calendar.short_date(~D[2026-10-30]) == "Fri 30 Oct"
   end
 
+  test "a contract payment request is due on the last three days of the month" do
+    assert Calendar.payment_request_due?(~D[2026-11-28])
+    assert Calendar.payment_request_due?(~D[2026-11-29])
+    assert Calendar.payment_request_due?(~D[2026-11-30])
+    refute Calendar.payment_request_due?(~D[2026-11-27])
+    refute Calendar.payment_request_due?(~D[2026-12-01])
+    assert Calendar.payment_request_due?(~D[2026-12-29])
+    assert Calendar.payment_request_due?(~D[2026-12-31])
+  end
+
   test "a week is due on its date and paid once a credit exists" do
     assert Calendar.week_status(~D[2026-10-30], ~D[2026-10-30], false) == "due"
     assert Calendar.week_status(~D[2026-10-30], ~D[2026-10-30], true) == "paid"

@@ -70,6 +70,7 @@ defmodule Mithril.Cron.Jobs do
     [
       {"0 * * * *", Mithril.Workers.BookingReminderSweep, []},
       {"0 6 * * *", Mithril.Workers.ContractAdvanceSweep, []},
+      {"0 7 * * *", Mithril.Workers.ContractPaymentRequestSweep, []},
       {"15 6 * * *", Mithril.Workers.ContractWorkerRatingSweep, []},
       {"* * * * *", Mithril.Workers.WorkerIdPassPushSweep, []}
     ]

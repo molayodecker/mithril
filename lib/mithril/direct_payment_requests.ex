@@ -76,6 +76,22 @@ defmodule Mithril.DirectPaymentRequests do
     end
   end
 
+  @doc """
+  Sends the contract's monthly fee with the same unpaid reminder sequence as a billing request.
+  A second call for the same contract month does not send another link.
+  """
+  def send_contract_fee(admin_id, attrs) when is_map(attrs) do
+    with {:ok, admin_uid} <- dump_uuid(admin_id),
+         :ok <- require_admin(admin_uid),
+         {:ok, input} <- contract_fee_input(attrs),
+         {:ok, customer_id, email} <- resolve_customer(nil, input.phone, input.email) do
+      insert_contract_fee(admin_uid, %{input | customer_user_id: customer_id, email: email})
+    else
+      :error -> {:error, :invalid_request}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   def public_show(token) when is_binary(token) do
     if token_ok?(token) do
       case fetch_token(token) do
@@ -582,6 +598,138 @@ defmodule Mithril.DirectPaymentRequests do
       {:error, error} ->
         database_error(error)
     end
+  end
+
+  defp insert_contract_fee(admin_uid, input) do
+    id = Ecto.UUID.generate()
+    token = random_token()
+    reference = "icpr-" <> random_hex(12)
+
+    params = [
+      dump!(id),
+      token,
+      dump_optional(input.customer_user_id),
+      input.customer_name,
+      input.phone,
+      input.email,
+      input.description,
+      input.amount_minor,
+      reference,
+      admin_uid,
+      dump!(input.idempotency_key),
+      true,
+      dump!(input.contract_id),
+      input.period_month
+    ]
+
+    case Repo.query(
+           """
+           INSERT INTO public.direct_payment_requests (
+             id, public_token, customer_user_id, customer_name, phone_e164, email,
+             description, amount_minor, paystack_reference, created_by, idempotency_key,
+             remind_if_unpaid, contract_id, period_month
+           ) VALUES (
+             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14
+           )
+           ON CONFLICT (contract_id, period_month) WHERE contract_id IS NOT NULL DO NOTHING
+           RETURNING #{Enum.join(@columns, ", ")}
+           """,
+           params
+         ) do
+      {:ok, %{rows: [row]}} ->
+        row |> send_and_present() |> contract_delivery_result()
+
+      {:ok, %{rows: []}} ->
+        resend_contract_fee(input)
+
+      {:error, error} ->
+        database_error(error)
+    end
+  end
+
+  defp resend_contract_fee(input) do
+    case Repo.query(
+           """
+           UPDATE public.direct_payment_requests
+           SET customer_user_id = $3, customer_name = $4, phone_e164 = $5, email = $6,
+               description = $7, amount_minor = $8, delivery_claimed_at = now(), updated_at = now()
+           WHERE contract_id = $1 AND period_month = $2
+             AND status = 'unpaid' AND sent_at IS NULL AND delivery_claimed_at IS NULL
+             AND twilio_message_sid IS NULL AND sms_fallback_claimed_at IS NULL
+             AND authorization_url IS NULL
+             AND delivery_error IN ('sms_not_configured', 'invalid_phone')
+           RETURNING #{Enum.join(@columns, ", ")}
+           """,
+           [
+             dump!(input.contract_id),
+             input.period_month,
+             dump_optional(input.customer_user_id),
+             input.customer_name,
+             input.phone,
+             input.email,
+             input.description,
+             input.amount_minor
+           ]
+         ) do
+      {:ok, %{rows: [row]}} ->
+        row |> row_map() |> deliver_claimed() |> contract_delivery_result()
+
+      {:ok, %{rows: []}} ->
+        case Repo.query(
+               "#{select_sql()} WHERE contract_id = $1 AND period_month = $2",
+               [dump!(input.contract_id), input.period_month]
+             ) do
+          {:ok, %{rows: [row]}} -> {:ok, row |> row_map() |> admin_json()}
+          {:ok, %{rows: []}} -> {:error, :invalid_request}
+          {:error, error} -> database_error(error)
+        end
+
+      {:error, error} ->
+        database_error(error)
+    end
+  end
+
+  defp contract_delivery_result({:ok, %{"sent" => false, "deliveryError" => reason}})
+       when reason in ["sms_not_configured", "invalid_phone"],
+       do: {:error, :contract_payment_delivery_not_sent}
+
+  defp contract_delivery_result(result), do: result
+
+  defp contract_fee_input(attrs) do
+    with {:ok, name} <- required_text(fee_value(attrs, :customer_name), 160),
+         {:ok, phone} <- required_phone(fee_value(attrs, :phone)),
+         {:ok, description} <- required_text(fee_value(attrs, :description), 160),
+         {:ok, amount} <- amount(fee_value(attrs, :amount_minor)),
+         {:ok, contract_id} <- required_uuid(fee_value(attrs, :contract_id)),
+         {:ok, month} <- contract_month(fee_value(attrs, :period_month)),
+         {:ok, email} <- optional_email(fee_value(attrs, :email)) do
+      {:ok,
+       %{
+         customer_name: name,
+         phone: phone,
+         description: description,
+         amount_minor: amount,
+         customer_user_id: nil,
+         email: email,
+         contract_id: contract_id,
+         period_month: month,
+         idempotency_key: contract_idempotency_key(contract_id, month),
+         remind_if_unpaid: true
+       }}
+    end
+  end
+
+  defp fee_value(attrs, key) do
+    Map.get(attrs, key) || Map.get(attrs, Atom.to_string(key))
+  end
+
+  defp contract_month(%Date{} = month), do: {:ok, %{month | day: 1}}
+  defp contract_month(_), do: {:error, :invalid_request}
+
+  defp contract_idempotency_key(contract_id, %Date{} = month) do
+    :md5
+    |> :crypto.hash("instaclean-contract-fee:#{contract_id}:#{Date.to_iso8601(month)}")
+    |> Ecto.UUID.load!()
   end
 
   defp replay(admin_uid, idempotency_key) do

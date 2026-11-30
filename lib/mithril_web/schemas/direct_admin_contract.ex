@@ -179,7 +179,12 @@ defmodule MithrilWeb.Schemas.DirectAdminContract do
           type: :string,
           enum: ["not_invoiced", "not_yet_due", "saved", "sent_email", "sent_whatsapp"]
         },
-        id: %Schema{type: :string, format: :uuid, nullable: true}
+        id: %Schema{type: :string, format: :uuid, nullable: true},
+        paymentRequestStatus: %Schema{
+          type: :string,
+          nullable: true,
+          enum: ["unpaid", "paid", "unsent"]
+        }
       },
       required: [:month, :monthLabel, :amountMinor, :status]
     })

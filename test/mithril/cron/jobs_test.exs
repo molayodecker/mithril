@@ -31,6 +31,10 @@ defmodule Mithril.Cron.JobsTest do
              worker == Mithril.Workers.WorkerIdPassPushSweep
            end)
 
+    assert Enum.any?(crontab, fn {schedule, worker, _opts} ->
+             schedule == "0 7 * * *" and worker == Mithril.Workers.ContractPaymentRequestSweep
+           end)
+
     assert Enum.any?(crontab, fn {_schedule, worker, _opts} ->
              worker == ScheduledJob
            end)

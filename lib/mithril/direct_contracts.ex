@@ -18,6 +18,7 @@ defmodule Mithril.DirectContracts do
   alias Mithril.WhatsApp.InvoiceTemplate
   alias Mithril.DirectContracts.Letter
   alias Mithril.DirectContracts.WorkerRating
+  alias Mithril.DirectPaymentRequests
   alias Mithril.Repo
 
   def list(user_id, month_param) do
@@ -942,6 +943,84 @@ defmodule Mithril.DirectContracts do
     value |> DateTime.from_naive!("Etc/UTC") |> DateTime.to_iso8601()
   end
 
+  def request_monthly_payments(today \\ Calendar.today()) do
+    if Calendar.payment_request_due?(today) do
+      send_due_contract_fees(Calendar.period_start(today))
+    else
+      :ok
+    end
+  end
+
+  defp send_due_contract_fees(month) do
+    with {:ok, admin_id} <- contract_fee_admin_id(),
+         {:ok, contracts} <- contracts_awaiting_fee(month) do
+      Enum.reduce(contracts, :ok, fn contract, result ->
+        case DirectPaymentRequests.send_contract_fee(admin_id, %{
+               contract_id: contract.id,
+               period_month: month,
+               customer_name: contract.name,
+               phone: contract.phone,
+               email: contract.email,
+               description: "#{Calendar.month_label(month)} service fee",
+               amount_minor: contract.fee
+             }) do
+          {:ok, _} ->
+            result
+
+          {:error, reason} ->
+            Logger.error(
+              "contract payment request failed contract=#{contract.id} reason=#{inspect(reason)}"
+            )
+
+            {:error, :contract_payment_requests_failed}
+        end
+      end)
+    end
+  end
+
+  defp contract_fee_admin_id do
+    case Repo.query(
+           "SELECT user_id FROM public.user_roles WHERE role_id = 'admin' ORDER BY user_id LIMIT 1",
+           []
+         ) do
+      {:ok, %{rows: [[id]]}} -> {:ok, uuid_text(id)}
+      {:ok, %{rows: []}} -> {:error, :forbidden}
+      {:error, error} -> map_pg(error)
+    end
+  end
+
+  defp contracts_awaiting_fee(month) do
+    case Repo.query(
+           """
+           SELECT c.id::text, c.monthly_fee_minor, cl.name, cl.phone, cl.email
+           FROM public.direct_contracts c
+           JOIN public.direct_contract_clients cl ON cl.id = c.client_id
+           WHERE c.status = 'active'
+             AND COALESCE(c.start_on, c.created_at::date) <= $2::date
+             AND c.monthly_fee_minor >= 100
+             AND NULLIF(btrim(cl.phone), '') IS NOT NULL
+             AND NOT EXISTS (
+               SELECT 1
+               FROM public.direct_payment_requests r
+               WHERE r.contract_id = c.id
+                 AND r.period_month = $1
+                 AND r.sent_at IS NOT NULL
+             )
+           ORDER BY cl.name
+           """,
+           [month, Calendar.period_end(month)]
+         ) do
+      {:ok, %{rows: rows}} ->
+        {:ok,
+         Enum.map(rows, fn [id, fee, name, phone, email] ->
+           %{id: id, fee: fee, name: name, phone: phone, email: email}
+         end)}
+
+      {:error, error} ->
+        map_pg(error)
+    end
+  end
+
   def pay_automatic_advances do
     today = Calendar.today()
     month = Calendar.period_start(today)
@@ -1161,6 +1240,8 @@ defmodule Mithril.DirectContracts do
              %{invoice_no: number, total_minor: total, channel: channel, sent_at: sent_at, id: id}}
           end)
 
+        requests = payment_request_statuses(contract.id)
+
         Enum.map(Calendar.invoice_months(contract.created_at, today), fn month ->
           invoice = Map.get(by_month, month)
 
@@ -1170,7 +1251,8 @@ defmodule Mithril.DirectContracts do
             "invoiceNo" => invoice && invoice.invoice_no,
             "amountMinor" => (invoice && invoice.total_minor) || contract.monthly_fee_minor,
             "status" => invoice_status(invoice, month, today),
-            "id" => invoice && invoice.id
+            "id" => invoice && invoice.id,
+            "paymentRequestStatus" => payment_request_state(Map.get(requests, month))
           }
         end)
 
@@ -1178,6 +1260,30 @@ defmodule Mithril.DirectContracts do
         []
     end
   end
+
+  defp payment_request_statuses(contract_id) do
+    with {:ok, uid} <- Ecto.UUID.dump(contract_id),
+         {:ok, %{rows: rows}} <-
+           Repo.query(
+             """
+             SELECT period_month, status, sent_at
+             FROM public.direct_payment_requests
+             WHERE contract_id = $1
+             """,
+             [uid]
+           ) do
+      Map.new(rows, fn [month, status, sent_at] ->
+        {month, %{status: status, sent_at: sent_at}}
+      end)
+    else
+      _ -> %{}
+    end
+  end
+
+  defp payment_request_state(nil), do: nil
+  defp payment_request_state(%{sent_at: nil}), do: "unsent"
+  defp payment_request_state(%{status: "paid"}), do: "paid"
+  defp payment_request_state(_request), do: "unpaid"
 
   defp invoice_status(nil, month, today) do
     if Date.compare(month, Calendar.period_start(today)) == :gt,
