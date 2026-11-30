@@ -50,7 +50,9 @@ config :logger, :default_formatter,
   metadata: [:request_id]
 
 # The DSN, environment, and release come from the runtime environment.
-# `logs` without a level attaches crash reporting and leaves Sentry Logs off.
+# This attaches crash reporting and leaves Sentry Logs off. When a DSN is set,
+# runtime.exs replaces `logs` with `Mithril.Sentry.logger_capture_config/0`
+# so `Logger.error` becomes a Sentry issue and the Slack alert can post it.
 config :sentry,
   enable_source_code_context: true,
   root_source_code_paths: [File.cwd!()],
