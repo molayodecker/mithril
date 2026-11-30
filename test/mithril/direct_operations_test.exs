@@ -333,6 +333,38 @@ defmodule Mithril.DirectOperationsTest do
              DirectOperations.approve_cleaner_application(admin_id, application_id)
   end
 
+  test "cleaner approval allows a reviewer who can open the applications desk" do
+    reviewer_id =
+      insert_user!("reviewer-approve-#{System.unique_integer([:positive])}@tryinstaclean.com")
+
+    outsider_id =
+      insert_user!("outsider-approve-#{System.unique_integer([:positive])}@tryinstaclean.com")
+
+    application_id = Ecto.UUID.generate()
+
+    Repo.query!(
+      "INSERT INTO public.user_roles (user_id, role_id) VALUES ($1, 'reviewer'), ($1, 'cleaner_applications')",
+      [Ecto.UUID.dump!(reviewer_id)]
+    )
+
+    Repo.query!("""
+    CREATE FUNCTION public.approve_cleaner_application(uuid)
+    RETURNS jsonb
+    LANGUAGE plpgsql
+    AS $$
+    BEGIN
+      RAISE EXCEPTION 'application_not_found';
+    END;
+    $$
+    """)
+
+    assert {:error, :application_not_found} =
+             DirectOperations.approve_cleaner_application(reviewer_id, application_id)
+
+    assert {:error, :forbidden} =
+             DirectOperations.approve_cleaner_application(outsider_id, application_id)
+  end
+
   test "reject and request-info update a reviewable application" do
     reviewer_id = insert_user!("reviewer-#{System.unique_integer([:positive])}@tryinstaclean.com")
     applicant_id = insert_user!("applicant@example.com")
