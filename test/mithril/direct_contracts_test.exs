@@ -1555,7 +1555,17 @@ defmodule Mithril.DirectContractsTest do
                "name" => "Maame Dede Buckman",
                "kind" => "person",
                "phone" => "0241234567",
-               "monthlyFeeMinor" => 350_000
+               "monthlyFeeMinor" => 350_000,
+               "startOn" => "2026-11-01"
+             })
+
+    assert {:ok, _} =
+             DirectContracts.create(admin_id, %{
+               "name" => "December Client",
+               "kind" => "person",
+               "phone" => "0241234588",
+               "monthlyFeeMinor" => 200_000,
+               "startOn" => "2026-12-01"
              })
 
     assert {:ok, _} =
@@ -1573,28 +1583,62 @@ defmodule Mithril.DirectContractsTest do
                "monthlyFeeMinor" => 50
              })
 
+    assert {:ok, _} =
+             DirectContracts.create(admin_id, %{
+               "name" => "A Client With Bad Phone",
+               "kind" => "person",
+               "phone" => "0241234577",
+               "monthlyFeeMinor" => 200_000,
+               "startOn" => "2026-11-01"
+             })
+
+    Repo.query!("UPDATE public.direct_contract_clients SET phone = 'invalid' WHERE name = $1", [
+      "A Client With Bad Phone"
+    ])
+
     assert :ok = DirectContracts.request_monthly_payments(~D[2026-11-15])
     assert payment_request_count!() == 0
 
-    assert :ok = DirectContracts.request_monthly_payments(~D[2026-11-30])
+    assert {:error, :contract_payment_requests_failed} =
+             DirectContracts.request_monthly_payments(~D[2026-11-30])
+
+    assert payment_request_count!() == 1
+
+    Repo.query!("UPDATE public.direct_contract_clients SET phone = NULL WHERE name = $1", [
+      "A Client With Bad Phone"
+    ])
+
     assert :ok = DirectContracts.request_monthly_payments(~D[2026-11-30])
     assert payment_request_count!() == 1
 
     Repo.query!(
-      "UPDATE public.direct_payment_requests SET sent_at = NULL, delivery_claimed_at = NULL"
+      """
+      UPDATE public.direct_payment_requests
+      SET sent_at = NULL, delivery_claimed_at = NULL, twilio_message_sid = NULL,
+          delivery_error = 'sms_not_configured'
+      """
     )
+
+    assert {:ok, _} =
+             DirectContracts.update_client(admin_id, billed_id, %{
+               "name" => "Maame Dede Buckman",
+               "kind" => "person",
+               "phone" => "0241234599",
+               "monthlyFeeMinor" => 375_000
+             })
 
     assert :ok = DirectContracts.request_monthly_payments(~D[2026-11-30])
     assert payment_request_count!() == 1
 
-    %{rows: [[name, amount, description, remind, sent_at, status, contract_id]]} =
+    %{rows: [[name, phone, amount, description, remind, sent_at, status, contract_id]]} =
       Repo.query!("""
-      SELECT customer_name, amount_minor, description, remind_if_unpaid, sent_at, status, contract_id::text
+      SELECT customer_name, phone_e164, amount_minor, description, remind_if_unpaid, sent_at, status, contract_id::text
       FROM public.direct_payment_requests
       """)
 
     assert name == "Maame Dede Buckman"
-    assert amount == 350_000
+    assert phone == "+233241234599"
+    assert amount == 375_000
     assert description == "November 2026 service fee"
     assert remind == true
     assert sent_at
@@ -1605,7 +1649,7 @@ defmodule Mithril.DirectContractsTest do
 
     november = Enum.find(detail["invoices"], &(&1["month"] == "2026-11"))
     assert november["paymentRequestStatus"] == "unpaid"
-    assert november["amountMinor"] == 350_000
+    assert november["amountMinor"] == 375_000
   end
 
   defp payment_request_count! do

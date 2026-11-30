@@ -631,46 +631,69 @@ defmodule Mithril.DirectPaymentRequests do
            ) VALUES (
              $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14
            )
+           ON CONFLICT (contract_id, period_month) WHERE contract_id IS NOT NULL DO NOTHING
            RETURNING #{Enum.join(@columns, ", ")}
            """,
            params
          ) do
       {:ok, %{rows: [row]}} ->
-        send_and_present(row)
-
-      {:error, %Postgrex.Error{postgres: %{constraint: constraint}}}
-      when constraint in [
-             "direct_payment_requests_contract_month_idx",
-             "direct_payment_requests_idempotency"
-           ] ->
-        resend_contract_fee(input.contract_id, input.period_month)
-
-      {:error, error} ->
-        database_error(error)
-    end
-  end
-
-  defp resend_contract_fee(contract_id, month) do
-    case Repo.query(
-           "#{select_sql()} WHERE contract_id = $1 AND period_month = $2",
-           [dump!(contract_id), month]
-         ) do
-      {:ok, %{rows: [row]}} ->
-        mapped = row_map(row)
-
-        if mapped["sent_at"] do
-          {:ok, admin_json(mapped)}
-        else
-          send_and_present(row)
-        end
+        row |> send_and_present() |> contract_delivery_result()
 
       {:ok, %{rows: []}} ->
-        {:error, :invalid_request}
+        resend_contract_fee(input)
 
       {:error, error} ->
         database_error(error)
     end
   end
+
+  defp resend_contract_fee(input) do
+    case Repo.query(
+           """
+           UPDATE public.direct_payment_requests
+           SET customer_user_id = $3, customer_name = $4, phone_e164 = $5, email = $6,
+               description = $7, amount_minor = $8, delivery_claimed_at = now(), updated_at = now()
+           WHERE contract_id = $1 AND period_month = $2
+             AND status = 'unpaid' AND sent_at IS NULL AND delivery_claimed_at IS NULL
+             AND twilio_message_sid IS NULL AND sms_fallback_claimed_at IS NULL
+             AND authorization_url IS NULL
+             AND delivery_error IN ('sms_not_configured', 'invalid_phone')
+           RETURNING #{Enum.join(@columns, ", ")}
+           """,
+           [
+             dump!(input.contract_id),
+             input.period_month,
+             dump_optional(input.customer_user_id),
+             input.customer_name,
+             input.phone,
+             input.email,
+             input.description,
+             input.amount_minor
+           ]
+         ) do
+      {:ok, %{rows: [row]}} ->
+        row |> row_map() |> deliver_claimed() |> contract_delivery_result()
+
+      {:ok, %{rows: []}} ->
+        case Repo.query(
+               "#{select_sql()} WHERE contract_id = $1 AND period_month = $2",
+               [dump!(input.contract_id), input.period_month]
+             ) do
+          {:ok, %{rows: [row]}} -> {:ok, row |> row_map() |> admin_json()}
+          {:ok, %{rows: []}} -> {:error, :invalid_request}
+          {:error, error} -> database_error(error)
+        end
+
+      {:error, error} ->
+        database_error(error)
+    end
+  end
+
+  defp contract_delivery_result({:ok, %{"sent" => false, "deliveryError" => reason}})
+       when reason in ["sms_not_configured", "invalid_phone"],
+       do: {:error, :contract_payment_delivery_not_sent}
+
+  defp contract_delivery_result(result), do: result
 
   defp contract_fee_input(attrs) do
     with {:ok, name} <- required_text(fee_value(attrs, :customer_name), 160),

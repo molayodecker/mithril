@@ -954,7 +954,7 @@ defmodule Mithril.DirectContracts do
   defp send_due_contract_fees(month) do
     with {:ok, admin_id} <- contract_fee_admin_id(),
          {:ok, contracts} <- contracts_awaiting_fee(month) do
-      Enum.each(contracts, fn contract ->
+      Enum.reduce(contracts, :ok, fn contract, result ->
         case DirectPaymentRequests.send_contract_fee(admin_id, %{
                contract_id: contract.id,
                period_month: month,
@@ -965,16 +965,16 @@ defmodule Mithril.DirectContracts do
                amount_minor: contract.fee
              }) do
           {:ok, _} ->
-            :ok
+            result
 
           {:error, reason} ->
             Logger.error(
               "contract payment request failed contract=#{contract.id} reason=#{inspect(reason)}"
             )
+
+            {:error, :contract_payment_requests_failed}
         end
       end)
-
-      :ok
     end
   end
 
@@ -996,6 +996,7 @@ defmodule Mithril.DirectContracts do
            FROM public.direct_contracts c
            JOIN public.direct_contract_clients cl ON cl.id = c.client_id
            WHERE c.status = 'active'
+             AND COALESCE(c.start_on, c.created_at::date) <= $2::date
              AND c.monthly_fee_minor >= 100
              AND NULLIF(btrim(cl.phone), '') IS NOT NULL
              AND NOT EXISTS (
@@ -1007,7 +1008,7 @@ defmodule Mithril.DirectContracts do
              )
            ORDER BY cl.name
            """,
-           [month]
+           [month, Calendar.period_end(month)]
          ) do
       {:ok, %{rows: rows}} ->
         {:ok,
