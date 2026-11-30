@@ -1515,6 +1515,125 @@ defmodule Mithril.DirectContractsTest do
              DirectContracts.save_letter(admin_id, contract_id)
   end
 
+  test "an active contract is billed once before month end, then reminded like billing" do
+    admin_id = Fixtures.insert_user!("admin")
+    install_payment_requests!()
+
+    previous =
+      Map.new(
+        [
+          :twilio_http,
+          :twilio_template_payment_request,
+          :twilio_whatsapp_admin_from,
+          :twilio_payment_status_callback_url,
+          :direct_public_url
+        ],
+        fn key -> {key, Application.get_env(:mithril, key)} end
+      )
+
+    Application.put_env(:mithril, :twilio_http, :noop)
+    Application.put_env(:mithril, :twilio_template_payment_request, "HXpayment")
+    Application.put_env(:mithril, :twilio_whatsapp_admin_from, "+233559100642")
+
+    Application.put_env(
+      :mithril,
+      :twilio_payment_status_callback_url,
+      "https://api.tryinstaclean.com/webhooks/twilio/payment-status"
+    )
+
+    Application.put_env(:mithril, :direct_public_url, "https://direct.tryinstaclean.com")
+
+    on_exit(fn ->
+      Enum.each(previous, fn
+        {key, nil} -> Application.delete_env(:mithril, key)
+        {key, value} -> Application.put_env(:mithril, key, value)
+      end)
+    end)
+
+    assert {:ok, %{"id" => billed_id}} =
+             DirectContracts.create(admin_id, %{
+               "name" => "Maame Dede Buckman",
+               "kind" => "person",
+               "phone" => "0241234567",
+               "monthlyFeeMinor" => 350_000
+             })
+
+    assert {:ok, _} =
+             DirectContracts.create(admin_id, %{
+               "name" => "No Phone Client",
+               "kind" => "person",
+               "monthlyFeeMinor" => 200_000
+             })
+
+    assert {:ok, _} =
+             DirectContracts.create(admin_id, %{
+               "name" => "Tiny Fee Client",
+               "kind" => "person",
+               "phone" => "0247654321",
+               "monthlyFeeMinor" => 50
+             })
+
+    assert :ok = DirectContracts.request_monthly_payments(~D[2026-11-15])
+    assert payment_request_count!() == 0
+
+    assert :ok = DirectContracts.request_monthly_payments(~D[2026-11-30])
+    assert :ok = DirectContracts.request_monthly_payments(~D[2026-11-30])
+    assert payment_request_count!() == 1
+
+    Repo.query!(
+      "UPDATE public.direct_payment_requests SET sent_at = NULL, delivery_claimed_at = NULL"
+    )
+
+    assert :ok = DirectContracts.request_monthly_payments(~D[2026-11-30])
+    assert payment_request_count!() == 1
+
+    %{rows: [[name, amount, description, remind, sent_at, status, contract_id]]} =
+      Repo.query!("""
+      SELECT customer_name, amount_minor, description, remind_if_unpaid, sent_at, status, contract_id::text
+      FROM public.direct_payment_requests
+      """)
+
+    assert name == "Maame Dede Buckman"
+    assert amount == 350_000
+    assert description == "November 2026 service fee"
+    assert remind == true
+    assert sent_at
+    assert status == "unpaid"
+    assert contract_id == billed_id
+
+    assert {:ok, detail} = DirectContracts.show(admin_id, billed_id, "2026-11")
+
+    november = Enum.find(detail["invoices"], &(&1["month"] == "2026-11"))
+    assert november["paymentRequestStatus"] == "unpaid"
+    assert november["amountMinor"] == 350_000
+  end
+
+  defp payment_request_count! do
+    %{rows: [[count]]} =
+      Repo.query!("SELECT count(*) FROM public.direct_payment_requests")
+
+    count
+  end
+
+  defp install_payment_requests! do
+    for relative <- [
+          "../../priv/repo/sql/direct/20261028023000_direct_payment_requests.sql",
+          "../../priv/repo/sql/direct/20261130140000_contract_payment_requests.sql"
+        ] do
+      path = Path.expand(relative, __DIR__)
+
+      path
+      |> File.read!()
+      |> String.split("\n")
+      |> Enum.reject(&(String.trim(&1) |> String.starts_with?("--")))
+      |> Enum.join("\n")
+      |> String.split(";", trim: true)
+      |> Enum.map(&String.trim/1)
+      |> Enum.reject(&(&1 == ""))
+      |> Enum.each(&Repo.query!/1)
+    end
+  end
+
   defp additional_term(detail) do
     case Enum.find(detail["letterPreview"]["clauses"], &(&1["title"] == "Additional term")) do
       nil -> nil

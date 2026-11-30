@@ -43,6 +43,16 @@ defmodule Mithril.DirectContracts.Calendar do
   @spec period_end(Date.t()) :: Date.t()
   def period_end(%Date{} = month_start), do: Date.end_of_month(month_start)
 
+  @doc """
+  The monthly client payment request goes out on the last three days of the
+  month, so it arrives before payday and the month closes.
+  """
+  @spec payment_request_due?(Date.t()) :: boolean()
+  def payment_request_due?(%Date{} = today) do
+    last = period_end(period_start(today))
+    Date.diff(last, today) in 0..2
+  end
+
   @spec last_working_day(Date.t()) :: Date.t()
   def last_working_day(%Date{} = month_start) do
     last = Date.end_of_month(month_start)
