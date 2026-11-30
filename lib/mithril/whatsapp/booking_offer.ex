@@ -175,6 +175,9 @@ defmodule Mithril.WhatsApp.BookingOffer do
 
         "Nobody is free at that time. Send another day and time, or choose one of these:\n#{lines}"
 
+      "try_again" ->
+        "I could not book that time. Please send it again."
+
       _ ->
         "Tap Book on the message we sent and I will ask when you would like the visit."
     end
@@ -417,8 +420,11 @@ defmodule Mithril.WhatsApp.BookingOffer do
             end
         end
 
-      _ ->
+      {:error, reason} when reason in [:cleaner_unavailable, :pricing_unavailable] ->
         first_booking(offer, rest, date, time)
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -523,16 +529,24 @@ defmodule Mithril.WhatsApp.BookingOffer do
   end
 
   defp error_event(:no_cleaner, _status), do: "no_cleaner"
-  defp error_event(_reason, status), do: clarify_event(status)
+  defp error_event(_reason, _status), do: "try_again"
+
+  @doc false
+  def apply_offered_price(booking_id, amount_minor)
+      when is_binary(booking_id) and is_integer(amount_minor) do
+    set_customer_price(booking_id, amount_minor)
+  end
 
   defp set_customer_price(booking_id, amount_minor) do
     case Repo.query(
            """
            UPDATE public.bookings
-           SET final_amount_minor = $2, total_price = $2, updated_at = now()
+           SET final_amount_minor = $2::integer,
+               total_price = $3::numeric,
+               updated_at = now()
            WHERE id = $1 AND payment_status = 'pending'
            """,
-           [dump!(booking_id), amount_minor]
+           [dump!(booking_id), amount_minor, amount_minor]
          ) do
       {:ok, %{num_rows: 1}} -> :ok
       {:ok, _} -> {:error, :price_not_applied}

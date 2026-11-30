@@ -1,6 +1,8 @@
 defmodule Mithril.WhatsApp.BookingOfferTest do
   use ExUnit.Case, async: false
 
+  alias Ecto.Adapters.SQL.Sandbox
+  alias Mithril.Repo
   alias Mithril.WhatsApp.BookingOffer
 
   @today ~D[2026-11-20]
@@ -105,5 +107,54 @@ defmodule Mithril.WhatsApp.BookingOfferTest do
     assert reply =~ "GHS 150.00"
     assert reply =~ "Ama"
     assert reply =~ "12 Ring Road"
+  end
+
+  test "a shared booking failure does not claim that nobody is free" do
+    reply =
+      BookingOffer.stock_reply(%{
+        event: "try_again",
+        service: "Regular Cleaning",
+        amount: "GHS 150.00",
+        slots: []
+      })
+
+    refute reply =~ "Nobody is free"
+    assert reply =~ "could not book"
+  end
+
+  test "stores the offered price when the amount columns have different types" do
+    :ok = Sandbox.checkout(Repo)
+    on_exit(fn -> Sandbox.checkin(Repo) end)
+
+    Repo.query!("DROP TABLE IF EXISTS public.bookings CASCADE")
+
+    Repo.query!("""
+    CREATE TABLE public.bookings (
+      id uuid PRIMARY KEY,
+      payment_status text NOT NULL DEFAULT 'pending',
+      final_amount_minor integer,
+      total_price numeric,
+      updated_at timestamptz NOT NULL DEFAULT now()
+    )
+    """)
+
+    booking_id = Ecto.UUID.generate()
+
+    Repo.query!(
+      "INSERT INTO public.bookings (id, final_amount_minor, total_price) VALUES ($1, 9000, 90)",
+      [
+        Ecto.UUID.dump!(booking_id)
+      ]
+    )
+
+    assert :ok = BookingOffer.apply_offered_price(booking_id, 15_000)
+
+    assert %{rows: [[15_000, price]]} =
+             Repo.query!(
+               "SELECT final_amount_minor, total_price FROM public.bookings WHERE id = $1",
+               [Ecto.UUID.dump!(booking_id)]
+             )
+
+    assert Decimal.equal?(price, Decimal.new(15_000))
   end
 end
