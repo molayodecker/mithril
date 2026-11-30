@@ -1611,13 +1611,11 @@ defmodule Mithril.DirectContractsTest do
     assert :ok = DirectContracts.request_monthly_payments(~D[2026-11-30])
     assert payment_request_count!() == 1
 
-    Repo.query!(
-      """
-      UPDATE public.direct_payment_requests
-      SET sent_at = NULL, delivery_claimed_at = NULL, twilio_message_sid = NULL,
-          delivery_error = 'sms_not_configured'
-      """
-    )
+    Repo.query!("""
+    UPDATE public.direct_payment_requests
+    SET sent_at = NULL, delivery_claimed_at = NULL, twilio_message_sid = NULL,
+        delivery_error = 'sms_not_configured'
+    """)
 
     assert {:ok, _} =
              DirectContracts.update_client(admin_id, billed_id, %{
