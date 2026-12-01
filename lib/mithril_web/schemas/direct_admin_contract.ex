@@ -900,9 +900,13 @@ defmodule MithrilWeb.Schemas.DirectAdminContract do
       title: "DirectAdminOfficeLetterList",
       type: :object,
       properties: %{
-        letters: %Schema{type: :array, items: OfficeLetter}
+        letters: %Schema{type: :array, items: OfficeLetter},
+        page: %Schema{type: :integer, minimum: 1},
+        limit: %Schema{type: :integer, minimum: 1},
+        total: %Schema{type: :integer, minimum: 0},
+        totalPages: %Schema{type: :integer, minimum: 1}
       },
-      required: [:letters]
+      required: [:letters, :page, :limit, :total, :totalPages]
     })
   end
 

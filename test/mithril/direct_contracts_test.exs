@@ -1490,7 +1490,9 @@ defmodule Mithril.DirectContractsTest do
                "body" => "Please confirm the start date."
              })
 
-    assert {:ok, %{"letters" => [legacy]}} = DirectContracts.list_office_letters(admin_id)
+    assert {:ok, %{"letters" => [legacy], "page" => 1, "total" => 1}} =
+             DirectContracts.list_office_letters(admin_id)
+
     assert legacy["clientName"] == "Ama Mensah"
     assert legacy["body"] == "Please confirm the start date."
     assert is_binary(legacy["id"])
@@ -1542,6 +1544,19 @@ defmodule Mithril.DirectContractsTest do
              DirectContracts.list_office_letters(admin_id)
 
     assert newest["id"] == updated["id"]
+
+    assert {:ok, first_page} =
+             DirectContracts.list_office_letters(admin_id, %{"page" => "1", "limit" => "1"})
+
+    assert first_page["total"] == 2
+    assert first_page["totalPages"] == 2
+    assert first_page["limit"] == 1
+    assert Enum.map(first_page["letters"], & &1["id"]) == [updated["id"]]
+
+    assert {:ok, %{"letters" => [older], "page" => 2}} =
+             DirectContracts.list_office_letters(admin_id, %{"page" => 2, "limit" => 1})
+
+    assert older["id"] == created["id"]
 
     assert {:ok, %{"id" => contract_id}} =
              DirectContracts.create(admin_id, %{

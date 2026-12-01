@@ -829,12 +829,21 @@ defmodule Mithril.DirectContracts do
     end
   end
 
-  def list_office_letters(user_id) do
-    with :ok <- require_admin(user_id) do
+  def list_office_letters(user_id, params \\ %{}) do
+    with :ok <- require_admin(user_id),
+         {:ok, paging} <- office_letter_paging(params) do
       transact(fn ->
         adopt_legacy_office_letter!()
-        rows = fetch!(office_letter_list_sql(), []).rows
-        %{"letters" => Enum.map(rows, &draft_letter_row/1)}
+        total = office_letter_count!()
+        rows = fetch!(office_letter_list_sql(), [paging.limit, paging.offset]).rows
+
+        %{
+          "letters" => Enum.map(rows, &draft_letter_row/1),
+          "page" => paging.page,
+          "limit" => paging.limit,
+          "total" => total,
+          "totalPages" => office_letter_total_pages(total, paging.limit)
+        }
       end)
     end
   end
@@ -3375,11 +3384,59 @@ defmodule Mithril.DirectContracts do
     )
   end
 
+  @office_letter_page_size 50
+  @office_letter_page_max 100
+
+  defp office_letter_paging(params) do
+    page = office_letter_positive_int(params["page"] || params[:page], 1)
+
+    raw_limit = params["limit"] || params[:limit]
+
+    limit =
+      min(
+        office_letter_positive_int(raw_limit, @office_letter_page_size),
+        @office_letter_page_max
+      )
+
+    {:ok, %{page: page, limit: limit, offset: (page - 1) * limit}}
+  end
+
+  defp office_letter_positive_int(value, _default) when is_integer(value) and value > 0 do
+    value
+  end
+
+  defp office_letter_positive_int(value, default) when is_binary(value) do
+    case Integer.parse(value) do
+      {number, ""} when number > 0 -> number
+      _ -> default
+    end
+  end
+
+  defp office_letter_positive_int(_, default) do
+    default
+  end
+
+  defp office_letter_total_pages(0, _limit) do
+    1
+  end
+
+  defp office_letter_total_pages(total, limit) do
+    div(total + limit - 1, limit)
+  end
+
+  defp office_letter_count! do
+    case fetch!("SELECT count(*)::int FROM public.direct_office_letters", []).rows do
+      [[count]] when is_integer(count) -> count
+      _ -> Repo.rollback(:database_unavailable)
+    end
+  end
+
   defp office_letter_list_sql do
     """
     SELECT id, letterhead, from_name, from_address, client_name, client_address, body, updated_at
     FROM public.direct_office_letters
     ORDER BY updated_at DESC, id DESC
+    LIMIT $1 OFFSET $2
     """
   end
 

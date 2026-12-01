@@ -81,11 +81,19 @@ defmodule MithrilWeb.DirectAdminContractsController do
   operation(:office_letters,
     operation_id: "direct.listAdminOfficeLetters",
     summary: "List drafted office letters",
+    parameters: [
+      page: [in: :query, schema: %Schema{type: :integer, minimum: 1}, required: false],
+      limit: [
+        in: :query,
+        schema: %Schema{type: :integer, minimum: 1, maximum: 100},
+        required: false
+      ]
+    ],
     responses: [ok: {"Letters", "application/json", OfficeLetterList}]
   )
 
-  def office_letters(conn, _params) do
-    respond(conn, DirectContracts.list_office_letters(user_id(conn)))
+  def office_letters(conn, params) do
+    respond(conn, DirectContracts.list_office_letters(user_id(conn), params))
   end
 
   operation(:create_office_letter,
