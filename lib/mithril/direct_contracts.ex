@@ -3337,6 +3337,9 @@ defmodule Mithril.DirectContracts do
   end
 
   defp adopt_legacy_office_letter! do
+    # Serialize draft adoption and saves with their shared contract letterhead update.
+    fetch!("LOCK TABLE public.direct_office_letters IN SHARE ROW EXCLUSIVE MODE", [])
+
     fetch!(
       """
       INSERT INTO public.direct_office_letters (

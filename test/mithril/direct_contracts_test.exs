@@ -1563,6 +1563,9 @@ defmodule Mithril.DirectContractsTest do
                "body" => nil
              })
 
+    assert {:ok, detail_after_failed_update} = DirectContracts.show(admin_id, contract_id, nil)
+    assert detail_after_failed_update["letterPreview"]["letterhead"] == "Airport office"
+
     assert {:error, :invalid_request} =
              DirectContracts.update_office_letter(admin_id, "not-a-letter", %{
                "letterhead" => nil,
@@ -1658,6 +1661,11 @@ defmodule Mithril.DirectContractsTest do
                "monthlyFeeMinor" => 350_000,
                "startOn" => "2026-11-01"
              })
+
+    Repo.query!(
+      "UPDATE public.direct_contracts SET created_at = '2026-11-01 00:00:00+00' WHERE id = $1",
+      [Ecto.UUID.dump!(billed_id)]
+    )
 
     assert {:ok, _} =
              DirectContracts.create(admin_id, %{
