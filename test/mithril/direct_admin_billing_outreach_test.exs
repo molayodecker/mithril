@@ -93,6 +93,48 @@ defmodule Mithril.DirectAdminBillingOutreachTest do
            )
   end
 
+  test "a reviewer whatsapp send records the sender" do
+    previous_from = Application.get_env(:mithril, :twilio_whatsapp_admin_from)
+    previous_http = Application.get_env(:mithril, :twilio_http)
+
+    on_exit(fn ->
+      restore_env(:twilio_whatsapp_admin_from, previous_from)
+      restore_env(:twilio_http, previous_http)
+    end)
+
+    Application.put_env(:mithril, :twilio_whatsapp_admin_from, "+233559100642")
+    Application.put_env(:mithril, :twilio_http, :noop)
+
+    reviewer_id = Fixtures.insert_user!("reviewer")
+    invoice_id = Ecto.UUID.generate()
+    assert {:ok, _} = DirectAdminBilling.upsert_invoice(reviewer_id, invoice_id, invoice())
+
+    Repo.query!(
+      """
+      INSERT INTO public.whatsapp_inbox_messages
+        (direction, phone_e164, body, business_phone_e164, created_at)
+      VALUES ('inbound', $1, 'Hello', $2, now())
+      """,
+      ["+233244128801", "+233559100642"]
+    )
+
+    assert {:ok, sent} =
+             DirectAdminBillingOutreach.send(reviewer_id, invoice_id, %{
+               "channel" => "whatsapp",
+               "purpose" => "invoice"
+             })
+
+    assert sent["sent"] == true
+    assert is_binary(sent["invoiceSentAt"])
+
+    [[sender]] =
+      Repo.query!(
+        "SELECT sent_by_user_id::text FROM public.whatsapp_inbox_messages WHERE direction = 'outbound'"
+      ).rows
+
+    assert sender == reviewer_id
+  end
+
   test "whatsapp send requires a phone number before any delivery" do
     admin_id = Fixtures.insert_user!("admin")
     invoice_id = Ecto.UUID.generate()
@@ -104,6 +146,14 @@ defmodule Mithril.DirectAdminBillingOutreachTest do
                "channel" => "whatsapp",
                "purpose" => "invoice"
              })
+  end
+
+  defp restore_env(key, nil) do
+    Application.delete_env(:mithril, key)
+  end
+
+  defp restore_env(key, value) do
+    Application.put_env(:mithril, key, value)
   end
 
   defp mark_sent!(invoice_id) do
