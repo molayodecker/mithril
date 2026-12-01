@@ -32,7 +32,7 @@ defmodule Mithril.DirectAdminBillingOutreach do
          :ok <- ready?(invoice, purpose),
          {:ok, claimed} <- claim_delivery(invoice, purpose) do
       result =
-        with :ok <- deliver(user_id, claimed, channel, purpose),
+        with :ok <- deliver(admin_uid, claimed, channel, purpose),
              {:ok, updated} <- mark_sent(claimed["id"], channel, purpose) do
           {:ok, Map.merge(updated, %{"sent" => true, "channel" => channel, "purpose" => purpose})}
         end
