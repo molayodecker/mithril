@@ -314,6 +314,9 @@ defmodule MithrilWeb.Router do
     post "/admin/cleaners/:id/wallet-credit", DirectAdminWalletsController, :credit
     get "/admin/letterhead", DirectAdminContractsController, :show_letterhead
     post "/admin/letterhead", DirectAdminContractsController, :save_letterhead
+    get "/admin/office-letters", DirectAdminContractsController, :office_letters
+    post "/admin/office-letters", DirectAdminContractsController, :create_office_letter
+    post "/admin/office-letters/:id", DirectAdminContractsController, :update_office_letter
     get "/admin/contracts", DirectAdminContractsController, :index
     post "/admin/contracts", DirectAdminContractsController, :create
     get "/admin/contracts/workers", DirectAdminContractsController, :workers

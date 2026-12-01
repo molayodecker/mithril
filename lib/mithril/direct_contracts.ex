@@ -829,6 +829,53 @@ defmodule Mithril.DirectContracts do
     end
   end
 
+  def list_office_letters(user_id) do
+    with :ok <- require_admin(user_id) do
+      transact(fn ->
+        adopt_legacy_office_letter!()
+        rows = fetch!(office_letter_list_sql(), []).rows
+        %{"letters" => Enum.map(rows, &draft_letter_row/1)}
+      end)
+    end
+  end
+
+  def create_office_letter(user_id, params) when is_map(params) do
+    with :ok <- require_admin(user_id),
+         {:ok, letter} <- letter_draft(params) do
+      transact(fn ->
+        adopt_legacy_office_letter!()
+
+        case fetch!(office_letter_insert_sql(), letter_params(letter)).rows do
+          [row] ->
+            remember_contract_letterhead!(letter["letterhead"])
+            draft_letter_row(row)
+
+          _ ->
+            Repo.rollback(:database_unavailable)
+        end
+      end)
+    end
+  end
+
+  def update_office_letter(user_id, id, params) when is_map(params) do
+    with :ok <- require_admin(user_id),
+         {:ok, uid} <- dumped_uuid(id),
+         {:ok, letter} <- letter_draft(params) do
+      transact(fn ->
+        adopt_legacy_office_letter!()
+
+        case fetch!(office_letter_update_sql(), letter_params(letter) ++ [uid]).rows do
+          [row] ->
+            remember_contract_letterhead!(letter["letterhead"])
+            draft_letter_row(row)
+
+          [] ->
+            Repo.rollback(:office_letter_not_found)
+        end
+      end)
+    end
+  end
+
   defp letter_preview(contract) do
     contract
     |> Letter.preview(active_letter_workers(contract.id))
@@ -3253,6 +3300,109 @@ defmodule Mithril.DirectContracts do
       "clientAddress" => nil,
       "body" => nil
     }
+  end
+
+  defp draft_letter_row([
+         id,
+         letterhead,
+         from_name,
+         from_address,
+         client_name,
+         client_address,
+         body,
+         updated_at
+       ]) do
+    [letterhead, from_name, from_address, client_name, client_address, body]
+    |> office_letter_row()
+    |> Map.put("id", uuid_text(id))
+    |> Map.put("updatedAt", signature_timestamp(updated_at))
+  end
+
+  defp dumped_uuid(id) do
+    case dump_uuid(id) do
+      {:ok, uid} -> {:ok, uid}
+      :error -> {:error, :invalid_request}
+    end
+  end
+
+  defp letter_params(letter) do
+    [
+      letter["letterhead"],
+      letter["fromName"],
+      letter["fromAddress"],
+      letter["clientName"],
+      letter["clientAddress"],
+      letter["body"]
+    ]
+  end
+
+  defp adopt_legacy_office_letter! do
+    fetch!(
+      """
+      INSERT INTO public.direct_office_letters (
+        letterhead, from_name, from_address, client_name, client_address, body, updated_at
+      )
+      SELECT letterhead, from_name, from_address, client_name, client_address, body, updated_at
+      FROM public.direct_letter_settings
+      WHERE id IS TRUE
+        AND NOT EXISTS (SELECT 1 FROM public.direct_office_letters)
+        AND (
+          nullif(btrim(coalesce(letterhead, '')), '') IS NOT NULL
+          OR nullif(btrim(coalesce(from_name, '')), '') IS NOT NULL
+          OR nullif(btrim(coalesce(from_address, '')), '') IS NOT NULL
+          OR nullif(btrim(coalesce(client_name, '')), '') IS NOT NULL
+          OR nullif(btrim(coalesce(client_address, '')), '') IS NOT NULL
+          OR nullif(btrim(coalesce(body, '')), '') IS NOT NULL
+        )
+      """,
+      []
+    )
+  end
+
+  defp remember_contract_letterhead!(text) do
+    fetch!(
+      """
+      INSERT INTO public.direct_letter_settings (id, letterhead, updated_at)
+      VALUES (TRUE, $1, now())
+      ON CONFLICT (id) DO UPDATE
+      SET letterhead = EXCLUDED.letterhead,
+          updated_at = now()
+      """,
+      [text]
+    )
+  end
+
+  defp office_letter_list_sql do
+    """
+    SELECT id, letterhead, from_name, from_address, client_name, client_address, body, updated_at
+    FROM public.direct_office_letters
+    ORDER BY updated_at DESC, id DESC
+    """
+  end
+
+  defp office_letter_insert_sql do
+    """
+    INSERT INTO public.direct_office_letters (
+      letterhead, from_name, from_address, client_name, client_address, body, created_at, updated_at
+    )
+    VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp(), clock_timestamp())
+    RETURNING id, letterhead, from_name, from_address, client_name, client_address, body, updated_at
+    """
+  end
+
+  defp office_letter_update_sql do
+    """
+    UPDATE public.direct_office_letters
+    SET letterhead = $1,
+        from_name = $2,
+        from_address = $3,
+        client_name = $4,
+        client_address = $5,
+        body = $6,
+        updated_at = clock_timestamp()
+    WHERE id = $7
+    RETURNING id, letterhead, from_name, from_address, client_name, client_address, body, updated_at
+    """
   end
 
   defp office_letter_row([letterhead, from_name, from_address, client_name, client_address, body]) do

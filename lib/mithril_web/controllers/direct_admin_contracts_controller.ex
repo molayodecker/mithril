@@ -17,6 +17,8 @@ defmodule MithrilWeb.DirectAdminContractsController do
     LetterRequest,
     Letterhead,
     LetterResult,
+    OfficeLetter,
+    OfficeLetterList,
     LetterSignRequest,
     List,
     PayDueRequest,
@@ -74,6 +76,41 @@ defmodule MithrilWeb.DirectAdminContractsController do
 
   def save_letterhead(conn, params) do
     respond(conn, DirectContracts.save_letterhead(user_id(conn), params))
+  end
+
+  operation(:office_letters,
+    operation_id: "direct.listAdminOfficeLetters",
+    summary: "List drafted office letters",
+    responses: [ok: {"Letters", "application/json", OfficeLetterList}]
+  )
+
+  def office_letters(conn, _params) do
+    respond(conn, DirectContracts.list_office_letters(user_id(conn)))
+  end
+
+  operation(:create_office_letter,
+    operation_id: "direct.createAdminOfficeLetter",
+    summary: "Save a new office letter",
+    request_body: {"Letter", "application/json", Letterhead, required: true},
+    responses: [ok: {"Letter", "application/json", OfficeLetter}]
+  )
+
+  def create_office_letter(conn, params) do
+    respond(conn, DirectContracts.create_office_letter(user_id(conn), params))
+  end
+
+  operation(:update_office_letter,
+    operation_id: "direct.updateAdminOfficeLetter",
+    summary: "Save a drafted office letter",
+    parameters: [
+      id: [in: :path, schema: %Schema{type: :string, format: :uuid}, required: true]
+    ],
+    request_body: {"Letter", "application/json", Letterhead, required: true},
+    responses: [ok: {"Letter", "application/json", OfficeLetter}]
+  )
+
+  def update_office_letter(conn, %{"id" => id} = params) do
+    respond(conn, DirectContracts.update_office_letter(user_id(conn), id, params))
   end
 
   operation(:show,
@@ -468,6 +505,7 @@ defmodule MithrilWeb.DirectAdminContractsController do
   defp error_response(:letter_already_sent), do: {409, "letter_already_sent"}
   defp error_response(:letter_already_signed), do: {409, "letter_already_signed"}
   defp error_response(:letter_not_active), do: {409, "letter_not_active"}
+  defp error_response(:office_letter_not_found), do: {404, "office_letter_not_found"}
   defp error_response(:letter_not_sent), do: {409, "letter_not_sent"}
   defp error_response(:client_rates_mismatch), do: {422, "client_rates_mismatch"}
   defp error_response(:worker_already_assigned), do: {409, "worker_already_assigned"}
