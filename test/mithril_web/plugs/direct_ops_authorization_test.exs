@@ -33,6 +33,11 @@ defmodule MithrilWeb.Plugs.DirectOpsAuthorizationTest do
 
   test "the office letter uses the contracts desk" do
     assert DirectOpsAuthorization.permissions_for(["letterhead"], "POST") == ["contracts"]
+    assert DirectOpsAuthorization.permissions_for(["office-letters"], "GET") == ["contracts"]
+
+    assert DirectOpsAuthorization.permissions_for(["office-letters", "letter-id"], "POST") == [
+             "contracts"
+           ]
   end
 
   test "concierge can search customers, preview visit length, and create a booking" do

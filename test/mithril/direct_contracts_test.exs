@@ -1474,6 +1474,124 @@ defmodule Mithril.DirectContractsTest do
     assert cleared["letterPreview"]["letterhead"] == nil
   end
 
+  test "staff can create a letter or open one they already drafted" do
+    admin_id = Fixtures.insert_user!("admin")
+    stranger_id = Fixtures.insert_user!()
+
+    assert {:error, :forbidden} = DirectContracts.list_office_letters(stranger_id)
+
+    assert {:ok, _} =
+             DirectContracts.save_letterhead(admin_id, %{
+               "letterhead" => "Accra office",
+               "fromName" => "InstacleanPro Limited",
+               "fromAddress" => "148 West Legon Road",
+               "clientName" => "Ama Mensah",
+               "clientAddress" => "East Legon",
+               "body" => "Please confirm the start date."
+             })
+
+    assert {:ok, %{"letters" => [legacy], "page" => 1, "total" => 1}} =
+             DirectContracts.list_office_letters(admin_id)
+
+    assert legacy["clientName"] == "Ama Mensah"
+    assert legacy["body"] == "Please confirm the start date."
+    assert is_binary(legacy["id"])
+    assert is_binary(legacy["updatedAt"])
+
+    assert {:error, :invalid_request} =
+             DirectContracts.create_office_letter(admin_id, %{
+               "letterhead" => String.duplicate("a", 181),
+               "fromName" => nil,
+               "fromAddress" => nil,
+               "clientName" => nil,
+               "clientAddress" => nil,
+               "body" => nil
+             })
+
+    assert {:ok, created} =
+             DirectContracts.create_office_letter(admin_id, %{
+               "letterhead" => "East Legon office",
+               "fromName" => nil,
+               "fromAddress" => nil,
+               "clientName" => "Kofi Mensah",
+               "clientAddress" => nil,
+               "body" => "The supplies are ready."
+             })
+
+    assert created["clientName"] == "Kofi Mensah"
+
+    assert {:ok, %{"letters" => [first, second]}} =
+             DirectContracts.list_office_letters(admin_id)
+
+    assert first["id"] == created["id"]
+    assert second["id"] == legacy["id"]
+
+    assert {:ok, updated} =
+             DirectContracts.update_office_letter(admin_id, legacy["id"], %{
+               "letterhead" => "Airport office",
+               "fromName" => "InstacleanPro Limited",
+               "fromAddress" => "148 West Legon Road",
+               "clientName" => "Ama Mensah",
+               "clientAddress" => "East Legon",
+               "body" => "Updated wording."
+             })
+
+    assert updated["body"] == "Updated wording."
+    assert updated["id"] == legacy["id"]
+    assert updated["updatedAt"] > created["updatedAt"]
+
+    assert {:ok, %{"letters" => [newest | _]}} =
+             DirectContracts.list_office_letters(admin_id)
+
+    assert newest["id"] == updated["id"]
+
+    assert {:ok, first_page} =
+             DirectContracts.list_office_letters(admin_id, %{"page" => "1", "limit" => "1"})
+
+    assert first_page["total"] == 2
+    assert first_page["totalPages"] == 2
+    assert first_page["limit"] == 1
+    assert Enum.map(first_page["letters"], & &1["id"]) == [updated["id"]]
+
+    assert {:ok, %{"letters" => [older], "page" => 2}} =
+             DirectContracts.list_office_letters(admin_id, %{"page" => 2, "limit" => 1})
+
+    assert older["id"] == created["id"]
+
+    assert {:ok, %{"id" => contract_id}} =
+             DirectContracts.create(admin_id, %{
+               "name" => "Letterhead Client",
+               "kind" => "person",
+               "monthlyFeeMinor" => 100_000
+             })
+
+    assert {:ok, shown} = DirectContracts.show(admin_id, contract_id, nil)
+    assert shown["letterPreview"]["letterhead"] == "Airport office"
+
+    assert {:error, :office_letter_not_found} =
+             DirectContracts.update_office_letter(admin_id, Ecto.UUID.generate(), %{
+               "letterhead" => nil,
+               "fromName" => nil,
+               "fromAddress" => nil,
+               "clientName" => nil,
+               "clientAddress" => nil,
+               "body" => nil
+             })
+
+    assert {:ok, detail_after_failed_update} = DirectContracts.show(admin_id, contract_id, nil)
+    assert detail_after_failed_update["letterPreview"]["letterhead"] == "Airport office"
+
+    assert {:error, :invalid_request} =
+             DirectContracts.update_office_letter(admin_id, "not-a-letter", %{
+               "letterhead" => nil,
+               "fromName" => nil,
+               "fromAddress" => nil,
+               "clientName" => nil,
+               "clientAddress" => nil,
+               "body" => nil
+             })
+  end
+
   test "saving a contract letter assigns a number without sending it" do
     admin_id = Fixtures.insert_user!("admin")
     worker_id = named_worker!("Ama Owusu")
@@ -1558,6 +1676,11 @@ defmodule Mithril.DirectContractsTest do
                "monthlyFeeMinor" => 350_000,
                "startOn" => "2026-11-01"
              })
+
+    Repo.query!(
+      "UPDATE public.direct_contracts SET created_at = '2026-11-01 00:00:00+00' WHERE id = $1",
+      [Ecto.UUID.dump!(billed_id)]
+    )
 
     assert {:ok, _} =
              DirectContracts.create(admin_id, %{
@@ -1722,6 +1845,7 @@ defmodule Mithril.DirectContractsTest do
     install_sql!("../../priv/repo/sql/direct/20261123180000_direct_contract_letter_content.sql")
     install_sql!("../../priv/repo/sql/direct/20261123190000_direct_letterhead.sql")
     install_sql!("../../priv/repo/sql/direct/20261123200000_direct_letter_draft.sql")
+    install_sql!("../../priv/repo/sql/direct/20261130210000_direct_office_letters.sql")
     install_sql!("../../priv/repo/sql/direct/20261103180000_direct_contract_signatures.sql")
     install_sql!("../../priv/repo/sql/direct/20261103160000_direct_contract_invoice_delivery.sql")
   end

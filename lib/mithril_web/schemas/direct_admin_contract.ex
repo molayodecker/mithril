@@ -862,6 +862,54 @@ defmodule MithrilWeb.Schemas.DirectAdminContract do
     })
   end
 
+  defmodule OfficeLetter do
+    require OpenApiSpex
+    alias OpenApiSpex.Schema
+
+    OpenApiSpex.schema(%{
+      title: "DirectAdminOfficeLetter",
+      type: :object,
+      properties: %{
+        id: %Schema{type: :string, format: :uuid},
+        letterhead: %Schema{type: :string, nullable: true, maxLength: 180},
+        fromName: %Schema{type: :string, nullable: true, maxLength: 120},
+        fromAddress: %Schema{type: :string, nullable: true, maxLength: 500},
+        clientName: %Schema{type: :string, nullable: true, maxLength: 120},
+        clientAddress: %Schema{type: :string, nullable: true, maxLength: 500},
+        body: %Schema{type: :string, nullable: true, maxLength: 4000},
+        updatedAt: %Schema{type: :string, format: :"date-time"}
+      },
+      required: [
+        :id,
+        :letterhead,
+        :fromName,
+        :fromAddress,
+        :clientName,
+        :clientAddress,
+        :body,
+        :updatedAt
+      ]
+    })
+  end
+
+  defmodule OfficeLetterList do
+    require OpenApiSpex
+    alias OpenApiSpex.Schema
+
+    OpenApiSpex.schema(%{
+      title: "DirectAdminOfficeLetterList",
+      type: :object,
+      properties: %{
+        letters: %Schema{type: :array, items: OfficeLetter},
+        page: %Schema{type: :integer, minimum: 1},
+        limit: %Schema{type: :integer, minimum: 1},
+        total: %Schema{type: :integer, minimum: 0},
+        totalPages: %Schema{type: :integer, minimum: 1}
+      },
+      required: [:letters, :page, :limit, :total, :totalPages]
+    })
+  end
+
   defmodule LetterList do
     require OpenApiSpex
     alias OpenApiSpex.Schema
