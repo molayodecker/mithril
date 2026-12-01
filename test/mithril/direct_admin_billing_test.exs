@@ -303,7 +303,7 @@ defmodule Mithril.DirectAdminBillingTest do
 
     assert {:error, :forbidden} =
              DirectAdminBilling.upsert_advice(
-               Fixtures.insert_user!("reviewer"),
+               Fixtures.insert_user!(),
                advice_id,
                sample_advice("w8ben")
              )
@@ -358,9 +358,10 @@ defmodule Mithril.DirectAdminBillingTest do
     assert mismatched =~ "recorded_by_not_authorized"
   end
 
-  test "a reviewer can save a custom invoice but not a payment advice" do
+  test "a reviewer can save a custom invoice and a payment advice" do
     reviewer_id = Fixtures.insert_user!("reviewer")
     invoice_id = Ecto.UUID.generate()
+    advice_id = Ecto.UUID.generate()
 
     assert {:ok, []} = DirectAdminBilling.list_invoices(reviewer_id)
     assert {:ok, []} = DirectAdminBilling.list_advices(reviewer_id)
@@ -371,12 +372,12 @@ defmodule Mithril.DirectAdminBillingTest do
     assert saved["id"] == invoice_id
     assert saved["formType"] == "w8ben"
 
-    assert {:error, :forbidden} =
-             DirectAdminBilling.upsert_advice(
-               reviewer_id,
-               Ecto.UUID.generate(),
-               sample_advice("w8ben")
-             )
+    assert {:ok, advice} =
+             DirectAdminBilling.upsert_advice(reviewer_id, advice_id, sample_advice("w8ben"))
+
+    assert advice["id"] == advice_id
+    assert advice["formType"] == "w8ben"
+    assert advice["netMinor"] == 640_600
   end
 
   test "http responses save, list, and reject billing documents" do
