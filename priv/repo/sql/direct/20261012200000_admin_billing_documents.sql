@@ -110,10 +110,11 @@ BEGIN
     RAISE EXCEPTION 'invalid_invoice';
   END IF;
 
-  -- Fly MPG refuses REVOKE FROM PUBLIC. SECURITY DEFINER still runs as the owner,
-  -- so only that connected role may call this. A reader/writer cannot escalate by
-  -- setting mithril.actor_id.
-  IF session_user IS DISTINCT FROM current_user THEN
+  -- Fly MPG refuses REVOKE FROM PUBLIC. The app logs in as fly-user and assumes
+  -- schema_admin, so session_user is not this function's owner. A role that
+  -- cannot assume the owner still cannot call it by setting mithril.actor_id.
+  IF session_user IS DISTINCT FROM current_user
+     AND NOT pg_has_role(session_user, current_user, 'MEMBER') THEN
     RAISE EXCEPTION 'recorded_by_not_authorized';
   END IF;
 
@@ -360,10 +361,11 @@ BEGIN
     RAISE EXCEPTION 'invalid_invoice';
   END IF;
 
-  -- Fly MPG refuses REVOKE FROM PUBLIC. SECURITY DEFINER still runs as the owner,
-  -- so only that connected role may call this. A reader/writer cannot escalate by
-  -- setting mithril.actor_id.
-  IF session_user IS DISTINCT FROM current_user THEN
+  -- Fly MPG refuses REVOKE FROM PUBLIC. The app logs in as fly-user and assumes
+  -- schema_admin, so session_user is not this function's owner. A role that
+  -- cannot assume the owner still cannot call it by setting mithril.actor_id.
+  IF session_user IS DISTINCT FROM current_user
+     AND NOT pg_has_role(session_user, current_user, 'MEMBER') THEN
     RAISE EXCEPTION 'recorded_by_not_authorized';
   END IF;
 
