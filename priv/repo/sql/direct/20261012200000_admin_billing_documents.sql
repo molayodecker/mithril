@@ -124,7 +124,7 @@ BEGIN
   END IF;
 
   -- Reviewers open this desk and send from it. Sending saves the invoice first,
-  -- so a reviewer must be able to record one. Payment advice stays admin-only.
+  -- so a reviewer must be able to record one.
   IF NOT EXISTS (
     SELECT 1
     FROM public.user_roles r
@@ -373,7 +373,13 @@ BEGIN
     RAISE EXCEPTION 'recorded_by_not_authorized';
   END IF;
 
-  IF NOT public.admin_cash_payout_recorder_is_allowed(p_recorded_by) THEN
+  -- Same desk as custom invoices. A reviewer who can open Billing records advice too.
+  IF NOT EXISTS (
+    SELECT 1
+    FROM public.user_roles r
+    WHERE r.user_id = p_recorded_by
+      AND r.role_id IN ('admin', 'reviewer')
+  ) THEN
     RAISE EXCEPTION 'recorded_by_not_authorized';
   END IF;
 
