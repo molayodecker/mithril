@@ -1809,6 +1809,54 @@ defmodule Mithril.DirectContractsTest do
   defp normalize_automatic(:ok), do: {:ok, %{"paidCount" => 0, "totalMinor" => 0}}
   defp normalize_automatic(other), do: other
 
+  test "the app login can credit a contract wallet when it belongs to the function owner" do
+    admin_id = Fixtures.insert_user!("admin")
+    worker_id = Fixtures.insert_worker!()
+    role = "mithril_contract_probe_#{System.unique_integer([:positive])}"
+
+    Repo.query!("CREATE ROLE #{role} NOLOGIN")
+
+    Repo.query!("SELECT set_config('mithril.actor_id', $1, true)", [admin_id])
+    Repo.query!("SET LOCAL SESSION AUTHORIZATION #{role}")
+
+    assert {:error, %Postgrex.Error{postgres: %{message: blocked}}} =
+             Repo.query(
+               """
+               SELECT public.record_contract_wallet_credit($1::uuid, $2::integer, $3::uuid, $4::text)
+               """,
+               [Ecto.UUID.dump!(worker_id), 1_400, Ecto.UUID.dump!(admin_id), "Contract payday"]
+             )
+
+    assert blocked =~ "recorded_by_not_authorized"
+
+    Repo.query!("RESET SESSION AUTHORIZATION")
+
+    %{rows: [[grant_sql]]} =
+      Repo.query!("SELECT format('GRANT %I TO %I', current_user, $1::text)", [role])
+
+    Repo.query!(grant_sql)
+    Repo.query!("SELECT set_config('mithril.actor_id', $1, true)", [admin_id])
+    Repo.query!("SET LOCAL SESSION AUTHORIZATION #{role}")
+
+    assert {:ok, %{rows: [[payload]]}} =
+             Repo.query(
+               """
+               SELECT public.record_contract_wallet_credit($1::uuid, $2::integer, $3::uuid, $4::text)
+               """,
+               [Ecto.UUID.dump!(worker_id), 1_400, Ecto.UUID.dump!(admin_id), "Contract payday"]
+             )
+
+    assert payload["new_balance_subunit"] == 1_400
+
+    Repo.query!("RESET SESSION AUTHORIZATION")
+
+    %{rows: [[revoke_sql]]} =
+      Repo.query!("SELECT format('REVOKE %I FROM %I', current_user, $1::text)", [role])
+
+    Repo.query!(revoke_sql)
+    Repo.query!("DROP ROLE #{role}")
+  end
+
   defp named_worker!(name) do
     id = Fixtures.insert_worker!()
 
