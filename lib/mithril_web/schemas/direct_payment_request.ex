@@ -149,6 +149,47 @@ defmodule MithrilWeb.Schemas.DirectPaymentRequest do
     })
   end
 
+  defmodule StripeCheckoutRequest do
+    require OpenApiSpex
+    alias OpenApiSpex.Schema
+
+    OpenApiSpex.schema(%{
+      title: "DirectPublicPaymentStripeCheckoutRequest",
+      type: :object,
+      properties: %{
+        email: %Schema{type: :string, nullable: true}
+      }
+    })
+  end
+
+  defmodule StripeCheckout do
+    require OpenApiSpex
+    alias OpenApiSpex.Schema
+
+    OpenApiSpex.schema(%{
+      title: "DirectPublicPaymentStripeCheckout",
+      type: :object,
+      properties: %{
+        checkoutUrl: %Schema{type: :string}
+      },
+      required: [:checkoutUrl]
+    })
+  end
+
+  defmodule StripeConfirmRequest do
+    require OpenApiSpex
+    alias OpenApiSpex.Schema
+
+    OpenApiSpex.schema(%{
+      title: "DirectPublicPaymentStripeConfirmRequest",
+      type: :object,
+      properties: %{
+        sessionId: %Schema{type: :string}
+      },
+      required: [:sessionId]
+    })
+  end
+
   defmodule VerifyRequest do
     require OpenApiSpex
     alias OpenApiSpex.Schema
