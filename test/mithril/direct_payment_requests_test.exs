@@ -8,6 +8,7 @@ defmodule Mithril.DirectPaymentRequestsTest do
   alias Mithril.DirectPaymentRequests
   alias Mithril.Paystack.Test, as: PaystackTest
   alias Mithril.Repo
+  alias Mithril.Stripe.Test, as: StripeTest
   alias Mithril.WhatsApp.PaymentTemplate
 
   @endpoint MithrilWeb.Endpoint
@@ -835,6 +836,56 @@ defmodule Mithril.DirectPaymentRequestsTest do
     assert {:ok, again} = DirectPaymentRequests.create(admin_id, request())
     assert again["id"] == created["id"]
     assert length(Application.get_env(:mithril, :test_sms_messages)) == 1
+  end
+
+  test "apple pay and paystack close the same payment request" do
+    admin_id = Fixtures.insert_user!("admin")
+    assert {:ok, created} = DirectPaymentRequests.create(admin_id, request())
+    token = created["publicToken"]
+
+    assert {:ok, %{"checkoutUrl" => url}} =
+             DirectPaymentRequests.stripe_checkout(token, usd_per_ghs: 0.1)
+
+    assert String.starts_with?(url, "https://checkout.stripe.com/")
+
+    [[session_id, intent_id, amount, currency]] =
+      Repo.query!(
+        """
+        SELECT stripe_checkout_session_id, stripe_payment_intent_id, stripe_amount_minor, stripe_currency
+        FROM public.direct_payment_requests
+        WHERE public_token = $1
+        """,
+        [token]
+      ).rows
+
+    assert amount == 1_500
+    assert currency == "usd"
+    assert String.starts_with?(session_id, "cs_")
+    assert String.starts_with?(intent_id, "pi_")
+
+    assert {:error, :payment_incomplete} = DirectPaymentRequests.confirm_stripe(token, session_id)
+    assert :ok = StripeTest.mark_checkout_paid(session_id)
+    assert {:ok, paid} = DirectPaymentRequests.confirm_stripe(token, session_id)
+    assert paid["status"] == "paid"
+
+    assert {:error, :already_paid} = DirectPaymentRequests.checkout(token, %{})
+
+    assert {:error, :already_paid} =
+             DirectPaymentRequests.stripe_checkout(token, usd_per_ghs: 0.1)
+
+    [[reference]] =
+      Repo.query!(
+        "SELECT paystack_reference FROM public.direct_payment_requests WHERE public_token = $1",
+        [token]
+      ).rows
+
+    assert {:ok, %{already_paid: true}} =
+             DirectPaymentRequests.settle_charge(%{
+               reference: reference,
+               status: "success",
+               amount_minor: 15_000,
+               currency: "GHS"
+             })
   end
 
   defp request(overrides \\ %{}) do

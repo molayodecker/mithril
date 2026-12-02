@@ -15,6 +15,8 @@ defmodule Mithril.DirectPaymentRequests do
   alias Mithril.DirectAdminInvoices
   alias Mithril.Paystack
   alias Mithril.Repo
+  alias Mithril.Stripe
+  alias Mithril.StripeChargeCurrency
   alias Mithril.WhatsApp.PaymentTemplate
   alias Mithril.WhatsApp.Recruitment.Outbound
   alias Mithril.WhatsApp.TwilioSignature
@@ -27,6 +29,8 @@ defmodule Mithril.DirectPaymentRequests do
     sms_fallback_claimed_at sent_at remind_if_unpaid reminders_sent reminder_sent_at
     reminder_paused_at reminder_error reminder_twilio_sid reminder_sms_fallback_claimed_at
     paid_at created_at
+    payment_method stripe_checkout_session_id stripe_payment_intent_id
+    stripe_amount_minor stripe_currency
   )
   # Offsets from the original send. 14 weeks is later than 30 days, so it is last.
   @reminder_offsets [
@@ -136,6 +140,78 @@ defmodule Mithril.DirectPaymentRequests do
   end
 
   def checkout(_, _), do: {:error, :not_found}
+
+  def stripe_checkout(token, params \\ %{})
+
+  def stripe_checkout(token, opts) when is_binary(token) and is_list(opts) do
+    stripe_checkout(token, %{}, opts)
+  end
+
+  def stripe_checkout(token, params) when is_binary(token) and is_map(params) do
+    stripe_checkout(token, params, [])
+  end
+
+  def stripe_checkout(token, params, opts)
+      when is_binary(token) and is_map(params) and is_list(opts) do
+    if token_ok?(token) do
+      with {:ok, email} <- optional_email(params["email"] || params[:email]) do
+        Repo.transaction(fn ->
+          case lock_token(token) do
+            nil ->
+              Repo.rollback(:not_found)
+
+            %{"status" => "paid"} ->
+              Repo.rollback(:already_paid)
+
+            row ->
+              row = maybe_store_email(row, email)
+
+              case open_stripe(row, opts) do
+                {:ok, url} -> %{"checkoutUrl" => url}
+                {:error, reason} -> Repo.rollback(reason)
+              end
+          end
+        end)
+        |> normalize_transaction()
+      end
+    else
+      {:error, :not_found}
+    end
+  end
+
+  def confirm_stripe(token, session_id) when is_binary(token) and is_binary(session_id) do
+    with true <- token_ok?(token),
+         :ok <- stripe_session_id?(session_id),
+         {:ok, row} when not is_nil(row) <- fetch_token(token) do
+      cond do
+        row["status"] == "paid" ->
+          {:ok, public_json(row)}
+
+        row["stripe_checkout_session_id"] != session_id ->
+          {:error, :invalid_request}
+
+        true ->
+          confirm_stripe_session(row, session_id)
+      end
+    else
+      _ -> {:error, :not_found}
+    end
+  end
+
+  def confirm_stripe(_, _), do: {:error, :invalid_request}
+
+  @doc false
+  def settle_stripe_intent(payment_intent_id, amount_minor, currency, metadata)
+      when is_binary(payment_intent_id) and is_integer(amount_minor) and is_binary(currency) and
+             is_map(metadata) do
+    if metadata["kind"] == "direct_payment_request" do
+      mark_stripe_paid(payment_intent_id, amount_minor, currency, metadata)
+    else
+      :not_payment_request
+    end
+  end
+
+  def settle_stripe_intent(_, _, _, _), do: :not_payment_request
 
   def verify(token, params) when is_binary(token) and is_map(params) do
     reference = params["reference"] || params[:reference]
@@ -1039,7 +1115,7 @@ defmodule Mithril.DirectPaymentRequests do
             {:error, :amount_mismatch}
 
           true ->
-            mark_paid(row["id"])
+            mark_paid(row["id"], "paystack")
         end
 
       {:error, :not_found} ->
@@ -1061,6 +1137,10 @@ defmodule Mithril.DirectPaymentRequests do
 
     cond do
       row["status"] == "paid" and amount == row["amount_minor"] and currency == row["currency"] ->
+        if row["payment_method"] == "stripe" do
+          _ = refund_paystack(row, event)
+        end
+
         {:ok, %{already_paid: true, reference: row["paystack_reference"]}}
 
       status not in [nil, "success"] ->
@@ -1071,7 +1151,7 @@ defmodule Mithril.DirectPaymentRequests do
         {:error, :amount_mismatch}
 
       true ->
-        case mark_paid(row["id"]) do
+        case mark_paid(row["id"], "paystack") do
           {:ok, _} -> {:ok, %{settled: true, reference: row["paystack_reference"]}}
           {:error, reason} -> {:error, reason}
         end
@@ -1553,15 +1633,18 @@ defmodule Mithril.DirectPaymentRequests do
     end
   end
 
-  defp mark_paid(id) do
+  defp mark_paid(id, method) when method in ["paystack", "stripe"] do
     case Repo.query(
            """
            UPDATE public.direct_payment_requests
-           SET status = 'paid', paid_at = COALESCE(paid_at, now()), updated_at = now()
+           SET status = 'paid',
+               paid_at = COALESCE(paid_at, now()),
+               payment_method = COALESCE(payment_method, $2),
+               updated_at = now()
            WHERE id = $1 AND status = 'unpaid'
            RETURNING #{Enum.join(@columns, ", ")}
            """,
-           [id]
+           [id, method]
          ) do
       {:ok, %{rows: [row]}} ->
         row = row_map(row)
@@ -1879,6 +1962,338 @@ defmodule Mithril.DirectPaymentRequests do
   defp timestamp(%DateTime{} = value), do: DateTime.to_iso8601(value)
   defp timestamp(%NaiveDateTime{} = value), do: NaiveDateTime.to_iso8601(value)
   defp timestamp(value) when is_binary(value), do: value
+
+  defp open_stripe(row, opts) do
+    with :ok <- stripe_ready(),
+         {:ok, rate} <- usd_rate(opts),
+         {:ok, charge} <- presentment(row, rate),
+         {:ok, session} <- checkout_session(row, charge),
+         :ok <- store_stripe(row, session, charge) do
+      {:ok, session.url}
+    end
+  end
+
+  defp stripe_ready do
+    if Stripe.configured?() do
+      :ok
+    else
+      {:error, :payment_not_configured}
+    end
+  end
+
+  defp usd_rate(opts) do
+    case Keyword.get(opts, :usd_per_ghs) do
+      rate when is_number(rate) and rate > 0 ->
+        {:ok, rate}
+
+      _ ->
+        case StripeChargeCurrency.fetch_ghs_to_usd_rate() do
+          {:ok, %{usd_per_ghs: rate}} when is_number(rate) and rate > 0 ->
+            {:ok, rate}
+
+          _ ->
+            {:error, :payment_unavailable}
+        end
+    end
+  end
+
+  defp presentment(row, rate) do
+    case StripeChargeCurrency.presentment_charge(%{
+           booking_amount_minor: row["amount_minor"],
+           booking_currency: row["currency"] || "GHS",
+           usd_per_ghs: rate
+         }) do
+      {:ok, charge} -> {:ok, charge}
+      {:error, _message} -> {:error, :payment_unavailable}
+    end
+  end
+
+  defp checkout_session(row, charge) do
+    case reusable_stripe(row, charge) do
+      {:ok, session} ->
+        {:ok, session}
+
+      :new ->
+        create_stripe_session(row, charge)
+    end
+  end
+
+  defp reusable_stripe(row, charge) do
+    session_id = row["stripe_checkout_session_id"]
+
+    if is_binary(session_id) and row["stripe_amount_minor"] == charge.amount_minor and
+         row["stripe_currency"] == charge.currency do
+      case Stripe.fetch_checkout_session(session_id) do
+        {:ok, %{url: url, payment_status: "paid"} = session} when is_binary(url) ->
+          {:ok, session}
+
+        {:ok, %{url: url} = session} when is_binary(url) ->
+          if stripe_checkout_url?(url) do
+            {:ok, session}
+          else
+            :new
+          end
+
+        _ ->
+          :new
+      end
+    else
+      :new
+    end
+  end
+
+  defp create_stripe_session(row, charge) do
+    id = uuid_string(row["id"])
+
+    attrs = %{
+      amount_minor: charge.amount_minor,
+      currency: charge.currency,
+      product_name: product_name(row),
+      success_url: pay_url(row["public_token"]) <> "?stripe_session={CHECKOUT_SESSION_ID}",
+      cancel_url: pay_url(row["public_token"]),
+      client_reference_id: id,
+      customer_email: customer_email(row["email"]),
+      metadata: stripe_metadata(row, charge),
+      idempotency_key: "payment-request-#{id}-#{charge.amount_minor}"
+    }
+
+    case Stripe.create_checkout_session(attrs) do
+      {:ok, %{id: session_id, url: url} = session} ->
+        if stripe_session_id?(session_id) == :ok and stripe_checkout_url?(url) do
+          {:ok, session}
+        else
+          {:error, :payment_unavailable}
+        end
+
+      {:error, :payment_not_configured} ->
+        {:error, :payment_not_configured}
+
+      {:error, _reason} ->
+        {:error, :payment_unavailable}
+    end
+  end
+
+  defp stripe_metadata(row, charge) do
+    %{
+      "kind" => "direct_payment_request",
+      "payment_request_id" => uuid_string(row["id"]),
+      "public_token" => row["public_token"],
+      "source_amount_minor" => Integer.to_string(charge.source_amount_minor),
+      "source_currency" => charge.source_currency
+    }
+  end
+
+  defp store_stripe(row, %{payment_status: "paid"} = session, charge) do
+    with :ok <- paid_stripe_session?(session, row, charge),
+         {:ok, paid} <- mark_paid(row["id"], "stripe") do
+      if paid["payment_method"] == "paystack" do
+        _ = Stripe.refund_payment_intent(session.payment_intent)
+      end
+
+      {:error, :already_paid}
+    end
+  end
+
+  defp store_stripe(row, session, charge) do
+    case Repo.query(
+           """
+           UPDATE public.direct_payment_requests
+           SET stripe_checkout_session_id = $2,
+               stripe_payment_intent_id = $3,
+               stripe_amount_minor = $4,
+               stripe_currency = $5,
+               updated_at = now()
+           WHERE id = $1 AND status = 'unpaid'
+           """,
+           [
+             row["id"],
+             session.id,
+             session.payment_intent,
+             charge.amount_minor,
+             charge.currency
+           ]
+         ) do
+      {:ok, %{num_rows: 1}} -> :ok
+      {:ok, %{num_rows: 0}} -> {:error, :already_paid}
+      {:error, error} -> database_error(error)
+    end
+  end
+
+  defp confirm_stripe_session(row, session_id) do
+    with {:ok, session} <- Stripe.fetch_checkout_session(session_id),
+         :ok <- paid_stripe_session?(session, row, nil),
+         {:ok, paid} <- mark_paid(row["id"], "stripe") do
+      if paid["payment_method"] == "paystack" and is_binary(session.payment_intent) do
+        _ = Stripe.refund_payment_intent(session.payment_intent)
+      end
+
+      {:ok, public_json(paid)}
+    else
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp paid_stripe_session?(session, row, charge) do
+    currency =
+      case session.currency do
+        value when is_binary(value) -> String.downcase(value)
+        _ -> ""
+      end
+
+    expected_amount =
+      if charge do
+        charge.amount_minor
+      else
+        row["stripe_amount_minor"]
+      end
+
+    expected_currency =
+      if charge do
+        charge.currency
+      else
+        row["stripe_currency"]
+      end
+
+    cond do
+      session.payment_status != "paid" ->
+        {:error, :payment_incomplete}
+
+      session.amount_total != expected_amount ->
+        {:error, :amount_mismatch}
+
+      currency != expected_currency ->
+        {:error, :amount_mismatch}
+
+      session.metadata["public_token"] != row["public_token"] ->
+        {:error, :amount_mismatch}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp mark_stripe_paid(payment_intent_id, amount_minor, currency, metadata) do
+    with {:ok, request_id} <- dump_uuid(metadata["payment_request_id"]),
+         {:ok, row} <- lock_stripe_request(payment_intent_id, request_id) do
+      cond do
+        row["public_token"] != metadata["public_token"] ->
+          {:error, :amount_mismatch}
+
+        row["stripe_amount_minor"] != amount_minor ->
+          {:error, :amount_mismatch}
+
+        row["stripe_currency"] != String.downcase(currency) ->
+          {:error, :amount_mismatch}
+
+        metadata["source_amount_minor"] != Integer.to_string(row["amount_minor"]) ->
+          {:error, :amount_mismatch}
+
+        row["status"] == "paid" and row["payment_method"] == "paystack" ->
+          _ = Stripe.refund_payment_intent(payment_intent_id)
+          {:ok, %{already_paid: true, refunded: true, assignment_notify: false}}
+
+        row["status"] == "paid" ->
+          {:ok, %{already_paid: true, settled: true, assignment_notify: false}}
+
+        true ->
+          case mark_paid(row["id"], "stripe") do
+            {:ok, %{"payment_method" => "paystack"}} ->
+              _ = Stripe.refund_payment_intent(payment_intent_id)
+              {:ok, %{already_paid: true, refunded: true, assignment_notify: false}}
+
+            {:ok, _} ->
+              {:ok, %{settled: true, assignment_notify: false}}
+
+            {:error, reason} ->
+              {:error, reason}
+          end
+      end
+    else
+      :miss -> {:error, :not_found}
+      :error -> {:error, :not_found}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp lock_stripe_request(payment_intent_id, request_id) do
+    case lock_stripe_row("stripe_payment_intent_id = $1", [payment_intent_id]) do
+      {:ok, row} ->
+        {:ok, row}
+
+      :miss ->
+        lock_stripe_row("id = $1 AND stripe_checkout_session_id IS NOT NULL", [request_id])
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp lock_stripe_row(where, params) do
+    case Repo.query("#{select_sql()} WHERE #{where} LIMIT 1 FOR UPDATE", params) do
+      {:ok, %{rows: [row]}} -> {:ok, row_map(row)}
+      {:ok, %{rows: []}} -> :miss
+      {:error, error} -> database_error(error)
+    end
+  end
+
+  defp refund_paystack(row, event) do
+    reference = Map.get(event, :reference) || row["paystack_reference"]
+
+    case Paystack.refund(%{
+           transaction: reference,
+           amount: row["amount_minor"],
+           currency: row["currency"] || "GHS",
+           customer_note: "This payment request was already paid."
+         }) do
+      {:ok, _} ->
+        :ok
+
+      {:error, reason} ->
+        Logger.error("Paystack refund after Apple Pay failed #{inspect(reason)}")
+        :error
+    end
+  end
+
+  defp stripe_session_id?(id) when is_binary(id) do
+    if String.match?(id, ~r/^cs_[A-Za-z0-9_]+$/) do
+      :ok
+    else
+      {:error, :invalid_request}
+    end
+  end
+
+  defp stripe_session_id?(_), do: {:error, :invalid_request}
+
+  defp stripe_checkout_url?(url) when is_binary(url) do
+    case URI.parse(url) do
+      %URI{scheme: "https", host: "checkout.stripe.com", path: path}
+      when is_binary(path) and path not in ["", "/"] ->
+        true
+
+      _ ->
+        false
+    end
+  end
+
+  defp stripe_checkout_url?(_), do: false
+
+  defp product_name(row) do
+    "Instaclean #{row["description"]}"
+    |> String.trim()
+    |> String.slice(0, 120)
+  end
+
+  defp customer_email(email) when is_binary(email) do
+    trimmed = String.trim(email)
+
+    if String.match?(trimmed, @email) and String.length(trimmed) <= 200 do
+      trimmed
+    else
+      nil
+    end
+  end
+
+  defp customer_email(_), do: nil
 
   defp normalize_transaction({:ok, value}), do: {:ok, value}
   defp normalize_transaction({:error, reason}) when is_atom(reason), do: {:error, reason}
