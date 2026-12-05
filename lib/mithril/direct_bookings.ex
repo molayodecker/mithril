@@ -1502,7 +1502,7 @@ defmodule Mithril.DirectBookings do
   end
 
   defp validate_workday_timeslot(input, pricing) do
-    duration_hours = pricing["durationHours"] || input.duration_hours
+    duration_hours = timeslot_clock_hours(input, pricing)
 
     case Repo.query(
            """
@@ -1524,11 +1524,38 @@ defmodule Mithril.DirectBookings do
         :ok
 
       {:ok, %{rows: [[false]]}} ->
-        {:error, :invalid_timeslot}
+        # The SQL function also returns false when the visit would run past the
+        # work day. A future start is not a past booking.
+        if future_start?(input) do
+          {:error,
+           {:invalid_timeslot,
+            "This visit would run past the end of the work day. Choose an earlier start time."}}
+        else
+          {:error, :invalid_timeslot}
+        end
 
       {:error, error} ->
         Logger.warning("Direct booking timeslot validation failed: #{inspect(error)}")
         {:error, :database_unavailable}
+    end
+  end
+
+  # Crew labor hours price the job. The work-day window is how long someone is
+  # at the home, which is shorter when more than one person works at once.
+  defp timeslot_clock_hours(input, pricing) do
+    case Map.get(input, :visit_duration_hours) do
+      hours when is_number(hours) and hours > 0 ->
+        hours
+
+      _ ->
+        pricing["durationHours"] || input.duration_hours
+    end
+  end
+
+  defp future_start?(input) do
+    case scheduled_at(input.scheduled_date, input.scheduled_time, input.timezone) do
+      %DateTime{} = starts_at -> DateTime.compare(starts_at, DateTime.utc_now()) == :gt
+      _ -> false
     end
   end
 
@@ -1541,7 +1568,7 @@ defmodule Mithril.DirectBookings do
   end
 
   defp validate_assigned_cleaner_availability(input, pricing, exclude_booking_id) do
-    duration_hours = pricing["durationHours"] || input.duration_hours
+    duration_hours = timeslot_clock_hours(input, pricing)
 
     case Repo.query(
            """
