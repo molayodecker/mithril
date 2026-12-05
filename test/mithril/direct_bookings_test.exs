@@ -138,7 +138,7 @@ defmodule Mithril.DirectBookingsTest do
 
     future_date = Date.to_iso8601(Date.add(Date.utc_today(), 7))
 
-    assert {:ok, _created} =
+    assert {:ok, created} =
              DirectBookings.create_customer_booking(customer_id, %{
                "serviceId" => 1,
                "cleanerId" => cleaner_id,
@@ -150,6 +150,17 @@ defmodule Mithril.DirectBookingsTest do
                "timezone" => "Africa/Accra",
                "idempotencyKey" => Ecto.UUID.generate()
              })
+
+    moved_date = Date.to_iso8601(Date.add(Date.utc_today(), 8))
+
+    assert {:ok, moved} =
+             DirectBookings.reschedule(customer_id, created.id, %{
+               "scheduledDate" => moved_date,
+               "scheduledTime" => "08:00"
+             })
+
+    assert moved["scheduledDate"] == moved_date
+    assert moved["durationHours"] == 8.5
 
     assert {:error,
             {:invalid_timeslot,
@@ -362,8 +373,10 @@ defmodule Mithril.DirectBookingsTest do
       "timezone" => "Africa/Accra"
     }
 
-    assert {:error, :invalid_timeslot} =
+    assert {:error, {:invalid_timeslot, message}} =
              DirectBookings.create_customer_booking(customer_id, cleaning_params)
+
+    assert message =~ "past the end of the work day"
   end
 
   test "one-time pet sitting checkout stores the list price when the cleaning workday would reject it" do
@@ -2924,6 +2937,7 @@ defmodule Mithril.DirectBookingsTest do
       scheduled_date date,
       scheduled_time time,
       duration_hours numeric,
+      visit_duration_hours numeric,
       duration_final numeric,
       address text,
       special_instructions text,
