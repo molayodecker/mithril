@@ -1502,7 +1502,7 @@ defmodule Mithril.DirectBookings do
   end
 
   defp validate_workday_timeslot(input, pricing) do
-    duration_hours = pricing["durationHours"] || input.duration_hours
+    duration_hours = timeslot_clock_hours(input, pricing)
 
     case Repo.query(
            """
@@ -1524,11 +1524,38 @@ defmodule Mithril.DirectBookings do
         :ok
 
       {:ok, %{rows: [[false]]}} ->
-        {:error, :invalid_timeslot}
+        # The SQL function also returns false when the visit would run past the
+        # work day. A future start is not a past booking.
+        if future_start?(input) do
+          {:error,
+           {:invalid_timeslot,
+            "This visit would run past the end of the work day. Choose an earlier start time."}}
+        else
+          {:error, :invalid_timeslot}
+        end
 
       {:error, error} ->
         Logger.warning("Direct booking timeslot validation failed: #{inspect(error)}")
         {:error, :database_unavailable}
+    end
+  end
+
+  # Crew labor hours price the job. The work-day window is how long someone is
+  # at the home, which is shorter when more than one person works at once.
+  defp timeslot_clock_hours(input, pricing) do
+    case Map.get(input, :visit_duration_hours) do
+      hours when is_number(hours) and hours > 0 ->
+        hours
+
+      _ ->
+        pricing["durationHours"] || input.duration_hours
+    end
+  end
+
+  defp future_start?(input) do
+    case scheduled_at(input.scheduled_date, input.scheduled_time, input.timezone) do
+      %DateTime{} = starts_at -> DateTime.compare(starts_at, DateTime.utc_now()) == :gt
+      _ -> false
     end
   end
 
@@ -1541,7 +1568,7 @@ defmodule Mithril.DirectBookings do
   end
 
   defp validate_assigned_cleaner_availability(input, pricing, exclude_booking_id) do
-    duration_hours = pricing["durationHours"] || input.duration_hours
+    duration_hours = timeslot_clock_hours(input, pricing)
 
     case Repo.query(
            """
@@ -1840,7 +1867,8 @@ defmodule Mithril.DirectBookings do
              extra_task_ids,
              duration_adjustment,
              service_duration_option_id,
-             booking_source
+             booking_source,
+             visit_duration_hours
            ) VALUES (
              $1, $2, $3, $4, $5::date, $6::time, $7, $7, $8,
              NULLIF($9::text, ''), $10::numeric, $11::integer, $12::integer,
@@ -1852,7 +1880,8 @@ defmodule Mithril.DirectBookings do
              NULLIF($34::text, ''), $35, $36, NULLIF($37::text, ''), NULLIF($38::text, ''),
              $39::timestamptz, $40::timestamptz, NULLIF($41::text, ''), NULLIF($42::text, ''),
              NULLIF($43::text, ''), $44::uuid, $45::uuid, $46::uuid,
-             NULLIF($47::text, ''), $48::text[], $49::numeric, $50::uuid, NULLIF($51::text, '')
+             NULLIF($47::text, ''), $48::text[], $49::numeric, $50::uuid, NULLIF($51::text, ''),
+             $53::numeric
            )
            RETURNING id::text
            """,
@@ -1908,7 +1937,8 @@ defmodule Mithril.DirectBookings do
              decimal_hours(Map.get(input, :duration_adjustment, 0) || 0),
              dump_optional_uuid(Map.get(input, :service_duration_option_id)),
              blank_to_nil(Map.get(input, :booking_source)),
-             Map.get(pricing, "includeBookingCover", true) != false
+             Map.get(pricing, "includeBookingCover", true) != false,
+             legacy_visit_duration_hours_for_pricing(input)
            ]
          ) do
       {:ok, %{rows: [[id]]}} ->
@@ -1943,7 +1973,8 @@ defmodule Mithril.DirectBookings do
              ) AS timezone,
              turnover_guest_checkout_at, turnover_next_checkin_at, turnover_opportunity_id, property_id,
              COALESCE(b.booking_cover, true),
-             b.pricing_version
+             b.pricing_version,
+             b.visit_duration_hours
            FROM public.bookings b
            WHERE id = $1 AND customer_id = $2
            FOR UPDATE
@@ -1978,7 +2009,8 @@ defmodule Mithril.DirectBookings do
          turnover_opportunity_id,
          property_id,
          booking_cover,
-         pricing_version
+         pricing_version,
+         visit_duration_hours
        ]) do
     %{
       id: id,
@@ -1997,7 +2029,8 @@ defmodule Mithril.DirectBookings do
       turnover_opportunity_id: turnover_opportunity_id,
       property_id: property_id,
       booking_cover: booking_cover != false,
-      pricing_version: pricing_version
+      pricing_version: pricing_version,
+      visit_duration_hours: decimal_number(visit_duration_hours)
     }
   end
 
@@ -2051,12 +2084,18 @@ defmodule Mithril.DirectBookings do
           input.duration_hours || booking.duration_hours
       end
 
+    visit_duration_hours =
+      if decimal_number(duration_hours) == decimal_number(booking.duration_hours) do
+        booking.visit_duration_hours
+      end
+
     %{
       cleaner_id: booking.cleaner_id,
       service_id: booking.service_id,
       scheduled_date: input.scheduled_date,
       scheduled_time: input.scheduled_time,
       duration_hours: duration_hours,
+      visit_duration_hours: visit_duration_hours,
       timezone: input.timezone || booking.timezone,
       include_booking_cover: Map.get(booking, :booking_cover, true) != false
     }
@@ -2165,6 +2204,7 @@ defmodule Mithril.DirectBookings do
                scheduled_time = $3,
                duration_hours = $4,
                duration_final = $4,
+               visit_duration_hours = $9::numeric,
                timezone = $5,
                timezone_name = $5,
                customer_reminder_sent_at = #{clear_reminder("customer_reminder_sent_at")},
@@ -2195,7 +2235,8 @@ defmodule Mithril.DirectBookings do
              schedule.timezone,
              customer_id,
              status_filter,
-             payment_filter
+             payment_filter,
+             legacy_visit_duration_hours_for_pricing(schedule)
            ]
          ) do
       {:ok, %{rows: [[_id]]}} ->

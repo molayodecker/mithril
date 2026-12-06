@@ -96,6 +96,87 @@ defmodule Mithril.DirectBookingsTest do
              ).rows
   end
 
+  test "a future morning start is checked against the on-site visit, not billable crew hours" do
+    previous = Application.get_env(:mithril, :direct_client_bookings, false)
+    Application.put_env(:mithril, :direct_client_bookings, true)
+
+    on_exit(fn ->
+      Application.put_env(:mithril, :direct_client_bookings, previous)
+    end)
+
+    Repo.query!(
+      "DROP FUNCTION IF EXISTS public.validate_booking_timeslot_24h(text, numeric, date, text)"
+    )
+
+    Repo.query!("""
+    CREATE FUNCTION public.validate_booking_timeslot_24h(
+      text, numeric, date, text
+    ) RETURNS boolean
+    LANGUAGE sql AS $$ SELECT $2 <= 8 $$
+    """)
+
+    customer_id = Ecto.UUID.generate()
+    cleaner_id = Ecto.UUID.generate()
+
+    Repo.query!(
+      """
+      INSERT INTO public.users (id, email, status)
+      VALUES ($1, 'customer@example.com', 'active'),
+             ($2, 'cleaner@example.com', 'active')
+      """,
+      [Ecto.UUID.dump!(customer_id), Ecto.UUID.dump!(cleaner_id)]
+    )
+
+    Repo.query!(
+      """
+      INSERT INTO public.cleaner_data (
+        user_id, verified, status, hourly_rate, specialties
+      ) VALUES ($1, true, 'active', 50, ARRAY['regular_cleaning'])
+      """,
+      [Ecto.UUID.dump!(cleaner_id)]
+    )
+
+    future_date = Date.to_iso8601(Date.add(Date.utc_today(), 7))
+
+    assert {:ok, created} =
+             DirectBookings.create_customer_booking(customer_id, %{
+               "serviceId" => 1,
+               "cleanerId" => cleaner_id,
+               "scheduledDate" => future_date,
+               "scheduledTime" => "08:00",
+               "durationHours" => 8.5,
+               "visitDurationHours" => 4,
+               "address" => "Labone, Accra",
+               "timezone" => "Africa/Accra",
+               "idempotencyKey" => Ecto.UUID.generate()
+             })
+
+    moved_date = Date.to_iso8601(Date.add(Date.utc_today(), 8))
+
+    assert {:ok, moved} =
+             DirectBookings.reschedule(customer_id, created.id, %{
+               "scheduledDate" => moved_date,
+               "scheduledTime" => "08:00"
+             })
+
+    assert moved["scheduledDate"] == moved_date
+    assert moved["durationHours"] == 8.5
+
+    assert {:error,
+            {:invalid_timeslot,
+             "This visit would run past the end of the work day. Choose an earlier start time."}} =
+             DirectBookings.create_customer_booking(customer_id, %{
+               "serviceId" => 1,
+               "cleanerId" => cleaner_id,
+               "scheduledDate" => future_date,
+               "scheduledTime" => "08:00",
+               "durationHours" => 9,
+               "address" => "Labone, Accra",
+               "timezone" => "Africa/Accra",
+               "idempotencyKey" => Ecto.UUID.generate()
+             })
+  end
+
   test "a chosen worker is stored as a direct assignment so payment can ask them to accept" do
     previous = Application.get_env(:mithril, :direct_client_bookings, false)
     Application.put_env(:mithril, :direct_client_bookings, true)
@@ -292,8 +373,10 @@ defmodule Mithril.DirectBookingsTest do
       "timezone" => "Africa/Accra"
     }
 
-    assert {:error, :invalid_timeslot} =
+    assert {:error, {:invalid_timeslot, message}} =
              DirectBookings.create_customer_booking(customer_id, cleaning_params)
+
+    assert message =~ "past the end of the work day"
   end
 
   test "one-time pet sitting checkout stores the list price when the cleaning workday would reject it" do
@@ -2854,6 +2937,7 @@ defmodule Mithril.DirectBookingsTest do
       scheduled_date date,
       scheduled_time time,
       duration_hours numeric,
+      visit_duration_hours numeric,
       duration_final numeric,
       address text,
       special_instructions text,
