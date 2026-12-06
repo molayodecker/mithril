@@ -2,6 +2,7 @@ defmodule Mithril.ScheduledJobs.BookingOpsReminders do
   @moduledoc false
 
   alias Mithril.BookingOps.UnassignedWaiting
+  alias Mithril.DbUuid
   alias Mithril.Repo
   alias Mithril.SupportOps
 
@@ -220,22 +221,6 @@ defmodule Mithril.ScheduledJobs.BookingOpsReminders do
 
   defp column_sql, do: Enum.join(@booking_columns, ", ")
 
-  @doc false
-  def display_id(value) when is_binary(value) do
-    case Ecto.UUID.cast(value) do
-      {:ok, uuid} ->
-        uuid
-
-      :error ->
-        case Ecto.UUID.load(value) do
-          {:ok, uuid} -> uuid
-          :error -> value
-        end
-    end
-  end
-
-  def display_id(value), do: to_string(value)
-
   defp load_contacts(rows) do
     customer_ids =
       rows
@@ -279,7 +264,7 @@ defmodule Mithril.ScheduledJobs.BookingOpsReminders do
     """
     A new booking was created.
 
-    Booking ID: #{display_id(row["id"])}
+    Booking ID: #{DbUuid.encode(row["id"])}
     Service: #{row["title"] || ""}
     Customer: #{customer_name(row, contacts)}
     Email: #{customer_email(row, contacts)}
@@ -297,7 +282,7 @@ defmodule Mithril.ScheduledJobs.BookingOpsReminders do
     """
     This paid booking has stayed confirmed for at least #{@confirmed_hours} hours.
 
-    Booking ID: #{display_id(row["id"])}
+    Booking ID: #{DbUuid.encode(row["id"])}
     Customer: #{customer_name(row, contacts)}
     Schedule: #{row["scheduled_date"]} #{row["scheduled_time"]}
     Status: #{row["status"]}
@@ -318,7 +303,7 @@ defmodule Mithril.ScheduledJobs.BookingOpsReminders do
     """
     #{prefix} Ops may need to assign manually or follow up with cleaners.
 
-    Booking ID: #{display_id(row["id"])}
+    Booking ID: #{DbUuid.encode(row["id"])}
     Service: #{row["title"] || ""}
     Customer: #{customer_name(row, contacts)}
     Email: #{customer_email(row, contacts)}
@@ -337,7 +322,7 @@ defmodule Mithril.ScheduledJobs.BookingOpsReminders do
     """
     Paid booking assignment was escalated (broadcast grace ended with no cleaner).
 
-    Booking ID: #{display_id(row["id"])}
+    Booking ID: #{DbUuid.encode(row["id"])}
     Customer: #{customer_name(row, contacts)}
     Schedule: #{row["scheduled_date"]} #{row["scheduled_time"]}
 
