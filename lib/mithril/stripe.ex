@@ -102,6 +102,7 @@ defmodule Mithril.Stripe.Test do
       id: id,
       url: "https://checkout.stripe.com/c/pay/#{id}",
       payment_intent: "pi_test_#{reference}",
+      status: "open",
       payment_status: "unpaid",
       amount_total: attrs.amount_minor,
       currency: attrs.currency,
@@ -126,7 +127,7 @@ defmodule Mithril.Stripe.Test do
         :error
 
       record ->
-        put_session(id, %{record | payment_status: "paid"})
+        put_session(id, %{record | status: "complete", url: nil, payment_status: "paid"})
         :ok
     end
   end
@@ -337,6 +338,7 @@ defmodule Mithril.Stripe.HTTP do
       id: body["id"],
       url: body["url"],
       payment_intent: payment_intent_id(body),
+      status: body["status"],
       payment_status: body["payment_status"],
       amount_total: body["amount_total"],
       currency: body["currency"],
