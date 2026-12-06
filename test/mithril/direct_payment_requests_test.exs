@@ -543,21 +543,13 @@ defmodule Mithril.DirectPaymentRequestsTest do
 
     assert %{"error" => "already_paid"} = json_response(again, 409)
 
-    event = %{reference: reference, status: "success", amount_minor: 15_000, currency: "GHS"}
-    previous_refund_result = Application.get_env(:mithril, :paystack_test_refund_result, :ok)
-
-    on_exit(fn ->
-      Application.put_env(:mithril, :paystack_test_refund_result, previous_refund_result)
-    end)
-
-    Application.put_env(:mithril, :paystack_test_refund_result, {:error, :provider_unavailable})
-    assert {:error, :provider_unavailable} = DirectPaymentRequests.settle_charge(event)
-
-    Application.put_env(:mithril, :paystack_test_refund_result, :ok)
-    assert {:ok, %{already_paid: true, refunded: true}} = DirectPaymentRequests.settle_charge(event)
-
-    Application.put_env(:mithril, :paystack_test_refund_result, {:error, :provider_unavailable})
-    assert {:ok, %{already_paid: true, refunded: true}} = DirectPaymentRequests.settle_charge(event)
+    assert {:ok, %{already_paid: true}} =
+             DirectPaymentRequests.settle_charge(%{
+               reference: reference,
+               status: "success",
+               amount_minor: 15_000,
+               currency: "GHS"
+             })
   end
 
   test "verify refuses a payment whose amount does not match the request" do
@@ -872,6 +864,7 @@ defmodule Mithril.DirectPaymentRequestsTest do
     assert String.starts_with?(intent_id, "pi_")
 
     assert {:error, :payment_incomplete} = DirectPaymentRequests.confirm_stripe(token, session_id)
+
     assert {:ok, %{"checkoutUrl" => ^url}} =
              DirectPaymentRequests.stripe_checkout(token, usd_per_ghs: 0.2)
 
@@ -894,13 +887,25 @@ defmodule Mithril.DirectPaymentRequestsTest do
         [token]
       ).rows
 
-    assert {:ok, %{already_paid: true}} =
-             DirectPaymentRequests.settle_charge(%{
-               reference: reference,
-               status: "success",
-               amount_minor: 15_000,
-               currency: "GHS"
-             })
+    event = %{reference: reference, status: "success", amount_minor: 15_000, currency: "GHS"}
+    previous_refund_result = Application.get_env(:mithril, :paystack_test_refund_result, :ok)
+
+    on_exit(fn ->
+      Application.put_env(:mithril, :paystack_test_refund_result, previous_refund_result)
+    end)
+
+    Application.put_env(:mithril, :paystack_test_refund_result, {:error, :provider_unavailable})
+    assert {:error, :provider_unavailable} = DirectPaymentRequests.settle_charge(event)
+
+    Application.put_env(:mithril, :paystack_test_refund_result, :ok)
+
+    assert {:ok, %{already_paid: true, refunded: true}} =
+             DirectPaymentRequests.settle_charge(event)
+
+    Application.put_env(:mithril, :paystack_test_refund_result, {:error, :provider_unavailable})
+
+    assert {:ok, %{already_paid: true, refunded: true}} =
+             DirectPaymentRequests.settle_charge(event)
   end
 
   defp request(overrides \\ %{}) do
