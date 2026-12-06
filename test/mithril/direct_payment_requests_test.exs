@@ -555,6 +555,9 @@ defmodule Mithril.DirectPaymentRequestsTest do
 
     Application.put_env(:mithril, :paystack_test_refund_result, :ok)
     assert {:ok, %{already_paid: true, refunded: true}} = DirectPaymentRequests.settle_charge(event)
+
+    Application.put_env(:mithril, :paystack_test_refund_result, {:error, :provider_unavailable})
+    assert {:ok, %{already_paid: true, refunded: true}} = DirectPaymentRequests.settle_charge(event)
   end
 
   test "verify refuses a payment whose amount does not match the request" do

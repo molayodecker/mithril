@@ -114,6 +114,9 @@ CREATE TABLE IF NOT EXISTS public.direct_payment_request_references (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
+ALTER TABLE public.direct_payment_request_references
+  ADD COLUMN IF NOT EXISTS refund_requested_at timestamptz;
+
 CREATE INDEX IF NOT EXISTS direct_payment_request_references_request_idx
   ON public.direct_payment_request_references (payment_request_id);
 

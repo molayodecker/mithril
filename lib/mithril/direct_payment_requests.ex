@@ -2243,6 +2243,28 @@ defmodule Mithril.DirectPaymentRequests do
   defp refund_paystack(row, event) do
     reference = Map.get(event, :reference) || row["paystack_reference"]
 
+    case Repo.query(
+           """
+           SELECT 1 FROM public.direct_payment_request_references
+           WHERE reference = $1 AND payment_request_id = $2
+             AND refund_requested_at IS NOT NULL
+           """,
+           [reference, row["id"]]
+         ) do
+      {:ok, %{rows: [[1]]}} ->
+        :ok
+
+      {:ok, %{rows: []}} ->
+        with :ok <- request_paystack_refund(row, reference) do
+          record_paystack_refund(row["id"], reference)
+        end
+
+      {:error, error} ->
+        database_error(error)
+    end
+  end
+
+  defp request_paystack_refund(row, reference) do
     attrs =
       put_payment_secret(%{
         transaction: reference,
@@ -2256,19 +2278,31 @@ defmodule Mithril.DirectPaymentRequests do
         :ok
 
       {:error, reason} ->
-        case verify_payment(reference) do
-          {:ok, receipt} ->
-            if receipt_value(receipt, :status) in ["reversed", "refunded"] do
-              :ok
-            else
-              Logger.error("Paystack refund after Stripe payment failed #{inspect(reason)}")
-              {:error, :provider_unavailable}
-            end
-
-          {:error, _} ->
+        with {:ok, receipt} <- verify_payment(reference),
+             true <- receipt_value(receipt, :status) in ["reversed", "refunded"] do
+          :ok
+        else
+          _ ->
             Logger.error("Paystack refund after Stripe payment failed #{inspect(reason)}")
             {:error, :provider_unavailable}
         end
+    end
+  end
+
+  defp record_paystack_refund(request_id, reference) do
+    case Repo.query(
+           """
+           INSERT INTO public.direct_payment_request_references
+             (reference, payment_request_id, refund_requested_at)
+           VALUES ($1, $2, now())
+           ON CONFLICT (reference) DO UPDATE SET refund_requested_at = now()
+           WHERE direct_payment_request_references.payment_request_id = EXCLUDED.payment_request_id
+           """,
+           [reference, request_id]
+         ) do
+      {:ok, %{num_rows: 1}} -> :ok
+      {:ok, %{num_rows: 0}} -> {:error, :payment_reference_mismatch}
+      {:error, error} -> database_error(error)
     end
   end
 
