@@ -73,11 +73,11 @@ defmodule Mithril.ScheduledJobs.CleanerApplicationOpsRemindersTest do
 
     assert :ok = CleanerApplicationOpsReminders.run()
 
-    assert_receive {:slack, %{"text" => pending_text}}
-    assert pending_text =~ "Application ID: #{application_id}"
-    assert_receive {:slack, %{"text" => draft_text}}
-    assert draft_text =~ "Draft ID: #{draft_id}"
-    assert draft_text =~ "User ID: #{user_id}"
+    assert_receive {:slack, pending}
+    assert slack_body(pending) =~ "Application ID: #{application_id}"
+    assert_receive {:slack, draft}
+    assert slack_body(draft) =~ "Draft ID: #{draft_id}"
+    assert slack_body(draft) =~ "User ID: #{user_id}"
 
     assert %{rows: [[true]]} =
              Repo.query!(
@@ -91,6 +91,13 @@ defmodule Mithril.ScheduledJobs.CleanerApplicationOpsRemindersTest do
 
     assert :ok = CleanerApplicationOpsReminders.run()
     refute_receive {:slack, _}, 50
+  end
+
+  defp slack_body(%{"blocks" => blocks}) do
+    Enum.find_value(blocks, "", fn
+      %{"type" => "section", "text" => %{"text" => text}} -> text
+      _other -> nil
+    end)
   end
 
   defp create_tables! do

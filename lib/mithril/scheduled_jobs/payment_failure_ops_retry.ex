@@ -84,7 +84,7 @@ defmodule Mithril.ScheduledJobs.PaymentFailureOpsRetry do
 
   defp deliver_slack(row, admin_url) do
     body = build_body(row, admin_url)
-    SupportOps.send_slack(body)
+    SupportOps.send_slack("[Instaclean] Payment attempt failed", body)
   end
 
   defp build_body(row, admin_url) do

@@ -4,6 +4,7 @@ defmodule Mithril.Stripe.Webhook do
   require Logger
 
   alias Mithril.DirectAssignmentNotify
+  alias Mithril.DirectPaymentRequests
   alias Mithril.Repo
   alias Mithril.Stripe
 
@@ -74,7 +75,21 @@ defmodule Mithril.Stripe.Webhook do
     Repo.transaction(fn ->
       case lock_attempt(payment_intent_id) do
         nil ->
-          %{ignored: true, reason: "unknown_payment_intent"}
+          case DirectPaymentRequests.settle_stripe_intent(
+                 payment_intent_id,
+                 stripe_amount_minor,
+                 stripe_currency,
+                 metadata
+               ) do
+            :not_payment_request ->
+              %{ignored: true, reason: "unknown_payment_intent"}
+
+            {:ok, result} ->
+              result
+
+            {:error, reason} ->
+              Repo.rollback(reason)
+          end
 
         attempt ->
           validate_attempt!(attempt, stripe_amount_minor, stripe_currency, metadata)
