@@ -9,6 +9,7 @@ defmodule Mithril.Messenger.InboxTest do
   setup do
     :ok = Sandbox.checkout(Repo)
     :persistent_term.erase({Inbox, :schema})
+    :persistent_term.erase({Inbox, :history_sync})
 
     [[database]] = Repo.query!("SELECT current_database()").rows
 
@@ -49,6 +50,8 @@ defmodule Mithril.Messenger.InboxTest do
     Application.put_env(:mithril, :messenger_page_id, "page-1")
 
     on_exit(fn ->
+      :persistent_term.erase({Inbox, :history_sync})
+
       if is_nil(previous) do
         Application.delete_env(:mithril, :messenger_request)
       else
@@ -219,6 +222,67 @@ defmodule Mithril.Messenger.InboxTest do
 
     assert DirectOpsAuthorization.permissions_for(["messenger", "send"], "POST") ==
              ["whatsapp_inbox"]
+  end
+
+  test "imports subsequent conversation and message pages with names and attachments" do
+    recent = DateTime.utc_now()
+    older = DateTime.add(recent, -60, :second)
+    attachment = history_message("attachment", "customer", older, "")
+    reply = history_message("reply", "page-1", recent, "Received")
+    second = history_message("second", "other", older, "Hello")
+
+    Application.put_env(:mithril, :messenger_request, fn :get, url, opts ->
+      page =
+        case {URI.parse(url).path, opts[:params][:after]} do
+          {"/v22.0/page-1/conversations", nil} ->
+            [history_thread("thread-1", "customer", [reply], "message-next")]
+            |> history_page("thread-next")
+
+          {"/v22.0/page-1/conversations", "thread-next"} ->
+            %{"data" => [history_thread("thread-2", "other", [second], nil)]}
+
+          {"/v22.0/thread-1/messages", "message-next"} ->
+            %{"data" => [attachment]}
+        end
+
+      {:ok, %{status: 200, body: page}}
+    end)
+
+    admin_id = insert_admin!()
+    assert {:ok, [first, second]} = Inbox.list_threads(admin_id)
+    assert first["displayLabel"] == "customer"
+    assert first["preview"] == "Received"
+    assert second["phoneE164"] == "other"
+    assert {:ok, messages} = Inbox.list_messages(admin_id, "customer")
+    assert Enum.map(messages, & &1["body"]) == ["Attachment", "Received"]
+
+    assert %{rows: [[true]]} =
+             Repo.query!(
+               "SELECT event_at IS NOT NULL FROM public.messenger_inbox_messages WHERE external_id = 'attachment'"
+             )
+  end
+
+  defp history_message(id, from, time, text) do
+    %{
+      "id" => id,
+      "from" => %{"id" => from},
+      "created_time" => DateTime.to_iso8601(time),
+      "message" => text
+    }
+  end
+
+  defp history_thread(id, customer, messages, next) do
+    %{
+      "id" => id,
+      "participants" => %{"data" => [%{"id" => customer, "name" => customer}]},
+      "messages" => history_page(messages, next)
+    }
+  end
+
+  defp history_page(data, nil), do: %{"data" => data}
+
+  defp history_page(data, cursor) do
+    %{"data" => data, "paging" => %{"next" => "present", "cursors" => %{"after" => cursor}}}
   end
 
   defp ingest_event(event) do
