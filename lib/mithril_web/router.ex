@@ -171,6 +171,8 @@ defmodule MithrilWeb.Router do
     post "/worker-letters/:token/sign", DirectAdminContractsController, :sign_public_worker_letter
     get "/pay/:token", DirectPaymentRequestsController, :public_show
     post "/pay/:token/checkout", DirectPaymentRequestsController, :checkout
+    post "/pay/:token/stripe-checkout", DirectPaymentRequestsController, :stripe_checkout
+    post "/pay/:token/stripe-confirm", DirectPaymentRequestsController, :stripe_confirm
     post "/pay/:token/verify", DirectPaymentRequestsController, :verify
     # Catalog, worker list, and price preview do not use the caller id.
     # Booking writes stay behind :direct_gateway.
