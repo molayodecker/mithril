@@ -54,6 +54,8 @@ defmodule Mithril.Messenger.Inbox do
   def list_threads(user_id) when is_binary(user_id) do
     with :ok <- DirectAdminWhatsApp.require_admin(user_id),
          :ok <- ensure_schema() do
+      sync_history()
+
       case Repo.query("""
            SELECT jsonb_build_object(
              'phoneE164', t.psid,
@@ -305,12 +307,101 @@ defmodule Mithril.Messenger.Inbox do
     end
   end
 
+  defp sync_history do
+    now = System.system_time(:second)
+    last = :persistent_term.get({__MODULE__, :history_sync}, 0)
+
+    if now - last < 60 do
+      :ok
+    else
+      :persistent_term.put({__MODULE__, :history_sync}, now)
+      _ = import_history()
+      :ok
+    end
+  end
+
+  defp import_history do
+    token = config(:messenger_page_access_token)
+    page_id = config(:messenger_page_id)
+
+    if is_binary(token) and token != "" and is_binary(page_id) and page_id != "" do
+      version = config(:messenger_api_version) || "v22.0"
+
+      case request(
+             :get,
+             "https://graph.facebook.com/#{version}/#{page_id}/conversations",
+             auth: {:bearer, token},
+             params: [
+               platform: "messenger",
+               limit: 25,
+               fields:
+                 "participants,updated_time,messages.limit(25){id,message,from,created_time}"
+             ]
+           ) do
+        {:ok, %{status: 200, body: %{"data" => conversations}}} when is_list(conversations) ->
+          Enum.each(conversations, &import_conversation(&1, page_id))
+
+        _ ->
+          :ok
+      end
+    end
+  rescue
+    _ -> :ok
+  end
+
+  defp import_conversation(conversation, page_id) do
+    participants = conversation["participants"]["data"] || []
+
+    customer =
+      Enum.find(participants, fn person -> is_map(person) and person["id"] != page_id end)
+
+    if is_map(customer) and is_binary(customer["id"]) do
+      import_customer_messages(conversation, page_id, customer)
+    end
+  end
+
+  defp import_customer_messages(conversation, page_id, customer) do
+    name = customer["name"]
+
+    for message <- conversation["messages"]["data"] || [] do
+      from_id = get_in(message, ["from", "id"])
+      text = message["message"]
+
+      if is_binary(customer["id"]) and is_binary(text) and String.trim(text) != "" do
+        _ =
+          insert_message(%{
+            direction: if(from_id == page_id, do: "outbound", else: "inbound"),
+            psid: customer["id"],
+            body: String.trim(text),
+            external_id: message["id"],
+            page_id: page_id,
+            sender_name: if(from_id == page_id, do: nil, else: name),
+            created_at: history_time(message["created_time"]),
+            event_at: history_time(message["created_time"])
+          })
+      end
+    end
+  end
+
+  defp history_time(value) when is_binary(value) do
+    case DateTime.from_iso8601(value) do
+      {:ok, time, _} -> time
+      _ -> nil
+    end
+  end
+
+  defp history_time(_), do: nil
+
   defp insert_message(message) do
     case Repo.query(
            """
            INSERT INTO public.messenger_inbox_messages
              (direction, psid, body, external_id, page_id, sender_name, created_at, event_at)
-           VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp(), $7)
+           VALUES (
+             $1, $2, $3, $4, $5, $6,
+             COALESCE($7::timestamptz, clock_timestamp()),
+             $8
+           )
            ON CONFLICT (external_id) WHERE external_id IS NOT NULL DO NOTHING
            """,
            [
@@ -320,7 +411,8 @@ defmodule Mithril.Messenger.Inbox do
              message.external_id,
              message.page_id,
              message.sender_name,
-             message.event_at
+             Map.get(message, :created_at),
+             Map.get(message, :event_at)
            ]
          ) do
       {:ok, _} -> :ok
