@@ -6,6 +6,7 @@ defmodule Mithril.DirectBookingsTest do
   alias Mithril.DirectBookings
   alias Mithril.FamilyCareVisits
   alias Mithril.Repo
+  alias Mithril.Stripe.Webhook
 
   setup do
     :ok = Sandbox.checkout(Repo)
@@ -2443,6 +2444,182 @@ defmodule Mithril.DirectBookingsTest do
              ).rows
   end
 
+  test "refund percents apply to the captured Stripe charge" do
+    assert DirectBookingCancels.stripe_refund_amount_minor(2_500, 100) == 2_500
+    assert DirectBookingCancels.stripe_refund_amount_minor(2_500, 50) == 1_250
+    assert DirectBookingCancels.stripe_refund_amount_minor(2_500, 25) == 0
+  end
+
+  test "refunds an Apple Pay booking through Stripe for the captured dollars" do
+    customer_id = Ecto.UUID.generate()
+    payment_intent_id = "pi_apple_full"
+
+    put_stripe_charge!(payment_intent_id, 2_500)
+
+    Application.put_env(
+      :mithril,
+      :paystack_test_refund_result,
+      {:error, {:provider, 400, "should not be called"}}
+    )
+
+    booking_id =
+      insert_booking!(customer_id, Date.add(Date.utc_today(), 3), ~T[10:00:00], "scheduled",
+        payment_status: "paid",
+        payment_method: "stripe",
+        reference: "T_stripe_full"
+      )
+
+    insert_stripe_attempt!(booking_id, "T_stripe_full", payment_intent_id)
+
+    assert {:ok, result} = DirectBookingCancels.cancel(customer_id, booking_id, %{})
+    assert result.status == "cancelled"
+    assert result.paymentStatus == "refunded"
+    assert result.refundPercent == 100
+    assert result.refundAmountMinor == 19_350
+    assert result.refundStatus == "processed"
+    assert result.successMessage =~ "card you paid with"
+
+    assert [%{amount: 2_500, payment_intent: ^payment_intent_id}] =
+             Application.get_env(:mithril, :stripe_test_refunds)
+
+    assert [["processed", nil, refund_reference]] =
+             Repo.query!(
+               """
+               SELECT status, paystack_transaction_reference, paystack_refund_reference
+               FROM public.booking_refunds WHERE booking_id = $1
+               """,
+               [Ecto.UUID.dump!(booking_id)]
+             ).rows
+
+    assert refund_reference =~ "booking-refund-"
+
+    assert [["refunded"]] =
+             Repo.query!(
+               "SELECT payment_status FROM public.bookings WHERE id = $1",
+               [Ecto.UUID.dump!(booking_id)]
+             ).rows
+
+    assert {:ok, %{already_processed: true, refund_status: "processed"}} =
+             Webhook.reconcile_refund(%{
+               "id" => refund_reference,
+               "object" => "refund",
+               "payment_intent" => payment_intent_id,
+               "amount" => 2_500,
+               "currency" => "usd",
+               "status" => "succeeded"
+             })
+  end
+
+  test "keeps a Stripe refund pending until the webhook confirms it" do
+    customer_id = Ecto.UUID.generate()
+    payment_intent_id = "pi_apple_pending"
+    put_stripe_charge!(payment_intent_id, 2_500)
+    Application.put_env(:mithril, :stripe_test_refund_status, "pending")
+
+    booking_id =
+      insert_booking!(customer_id, Date.add(Date.utc_today(), 3), ~T[10:00:00], "scheduled",
+        payment_status: "paid",
+        payment_method: "stripe",
+        reference: "T_stripe_pending"
+      )
+
+    insert_stripe_attempt!(booking_id, "T_stripe_pending", payment_intent_id)
+
+    assert {:ok, result} = DirectBookingCancels.cancel(customer_id, booking_id, %{})
+    assert result.refundStatus == "pending"
+    assert result.paymentStatus == "paid"
+    assert result.successMessage =~ "currency you were charged"
+
+    assert {:error, :amount_mismatch} =
+             Webhook.reconcile_refund(%{
+               "object" => "refund",
+               "payment_intent" => payment_intent_id,
+               "amount" => 19_350,
+               "currency" => "usd",
+               "status" => "succeeded"
+             })
+
+    assert {:ok, %{refund_status: "processed", payment_status: "refunded"}} =
+             Webhook.reconcile_refund(%{
+               "object" => "charge",
+               "payment_intent" => payment_intent_id,
+               "amount" => 2_500,
+               "amount_refunded" => 2_500,
+               "currency" => "usd",
+               "refunded" => true
+             })
+
+    assert [["refunded"]] =
+             Repo.query!(
+               "SELECT payment_status FROM public.bookings WHERE id = $1",
+               [Ecto.UUID.dump!(booking_id)]
+             ).rows
+  end
+
+  test "holds an unreachable Stripe refund for manual review" do
+    customer_id = Ecto.UUID.generate()
+    payment_intent_id = "pi_apple_unknown"
+    put_stripe_charge!(payment_intent_id, 2_500)
+    Application.put_env(:mithril, :stripe_test_refund_result, {:error, :provider_unavailable})
+
+    booking_id =
+      insert_booking!(customer_id, Date.add(Date.utc_today(), 3), ~T[10:00:00], "scheduled",
+        payment_status: "paid",
+        payment_method: "stripe",
+        reference: "T_stripe_unknown"
+      )
+
+    insert_stripe_attempt!(booking_id, "T_stripe_unknown", payment_intent_id)
+
+    assert {:ok, result} = DirectBookingCancels.cancel(customer_id, booking_id, %{})
+    assert result.status == "cancelled"
+    assert result.paymentStatus == "paid"
+    assert result.refundStatus == "manual_review"
+    assert result.successMessage =~ "process your refund manually"
+
+    assert [["manual_review", reason]] =
+             Repo.query!(
+               "SELECT status, failure_reason FROM public.booking_refunds WHERE booking_id = $1",
+               [Ecto.UUID.dump!(booking_id)]
+             ).rows
+
+    assert reason =~ "Stripe"
+  end
+
+  test "records a definite Stripe refund rejection as failed" do
+    customer_id = Ecto.UUID.generate()
+    payment_intent_id = "pi_apple_rejected"
+    put_stripe_charge!(payment_intent_id, 2_500)
+
+    Application.put_env(
+      :mithril,
+      :stripe_test_refund_result,
+      {:error, {:provider, 400, "charge already refunded"}}
+    )
+
+    booking_id =
+      insert_booking!(customer_id, Date.add(Date.utc_today(), 3), ~T[10:00:00], "scheduled",
+        payment_status: "paid",
+        payment_method: "stripe",
+        reference: "T_stripe_rejected"
+      )
+
+    insert_stripe_attempt!(booking_id, "T_stripe_rejected", payment_intent_id)
+
+    assert {:ok, result} = DirectBookingCancels.cancel(customer_id, booking_id, %{})
+    assert result.refundStatus == "failed"
+    assert result.paymentStatus == "paid"
+    assert result.successMessage =~ "could not process your refund automatically"
+
+    assert [["failed", reason]] =
+             Repo.query!(
+               "SELECT status, failure_reason FROM public.booking_refunds WHERE booking_id = $1",
+               [Ecto.UUID.dump!(booking_id)]
+             ).rows
+
+    assert reason =~ "charge already refunded"
+  end
+
   test "reschedules a paid booking without changing its paid duration or amount" do
     customer_id = Ecto.UUID.generate()
     new_date = Date.add(Date.utc_today(), 5)
@@ -2787,10 +2964,10 @@ defmodule Mithril.DirectBookingsTest do
         id, customer_id, service_id, status, payment_status, reference,
         scheduled_date, scheduled_time, duration_hours, duration_final, address,
         final_amount_minor, total_price, currency, timezone, timezone_name,
-        subscription_id, idempotency_key
+        subscription_id, idempotency_key, payment_method
       ) VALUES (
         $1, $2, 1, $3, $4, $5, $6, $7, 3, 3, 'Labone, Accra',
-        19350, 19350, 'GHS', 'Africa/Accra', 'Africa/Accra', $8, $9
+        19350, 19350, 'GHS', 'Africa/Accra', 'Africa/Accra', $8, $9, $10
       )
       """,
       [
@@ -2802,11 +2979,53 @@ defmodule Mithril.DirectBookingsTest do
         scheduled_date,
         scheduled_time,
         subscription_id && Ecto.UUID.dump!(subscription_id),
-        idempotency_key
+        idempotency_key,
+        Keyword.get(opts, :payment_method)
       ]
     )
 
     booking_id
+  end
+
+  defp put_stripe_charge!(payment_intent_id, amount_received) do
+    Application.delete_env(:mithril, :stripe_test_refund_result)
+    Application.delete_env(:mithril, :stripe_test_refund_status)
+    Application.delete_env(:mithril, :stripe_test_refunds)
+
+    intents = Application.get_env(:mithril, :stripe_test_intents, %{})
+
+    Application.put_env(
+      :mithril,
+      :stripe_test_intents,
+      Map.put(intents, payment_intent_id, %{
+        id: payment_intent_id,
+        amount: amount_received,
+        amount_received: amount_received,
+        currency: "usd",
+        status: "succeeded"
+      })
+    )
+
+    on_exit(fn ->
+      intents = Application.get_env(:mithril, :stripe_test_intents, %{})
+      Application.put_env(:mithril, :stripe_test_intents, Map.delete(intents, payment_intent_id))
+      Application.delete_env(:mithril, :stripe_test_refund_result)
+      Application.delete_env(:mithril, :stripe_test_refund_status)
+      Application.delete_env(:mithril, :stripe_test_refunds)
+      Application.delete_env(:mithril, :paystack_test_refund_result)
+    end)
+  end
+
+  defp insert_stripe_attempt!(booking_id, reference, payment_intent_id) do
+    Repo.query!(
+      """
+      INSERT INTO public.payment_attempts (
+        booking_id, reference, status, amount_minor, currency, provider,
+        stripe_payment_intent_id, paid_at
+      ) VALUES ($1, $2, 'paid', 19350, 'GHS', 'stripe', $3, now())
+      """,
+      [Ecto.UUID.dump!(booking_id), reference, payment_intent_id]
+    )
   end
 
   defp create_booking_tables! do
@@ -3074,6 +3293,7 @@ defmodule Mithril.DirectBookingsTest do
       currency text NOT NULL DEFAULT 'GHS',
       failure_reason text,
       failed_at timestamptz,
+      paid_at timestamptz,
       expires_at timestamptz,
       provider text NOT NULL DEFAULT 'paystack',
       stripe_payment_intent_id text,
