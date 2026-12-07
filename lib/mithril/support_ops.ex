@@ -65,7 +65,7 @@ defmodule Mithril.SupportOps do
         text: body |> String.trim() |> String.slice(0, @slack_body_max)
       }
 
-      case Req.post(webhook, json: payload) do
+      case Req.post(webhook, Keyword.merge([json: payload], req_options())) do
         {:ok, %{status: status}} when status in 200..299 ->
           true
 
@@ -157,6 +157,10 @@ defmodule Mithril.SupportOps do
     |> String.replace("&", "&amp;")
     |> String.replace("<", "&lt;")
     |> String.replace(">", "&gt;")
+  end
+
+  defp req_options do
+    Application.get_env(:mithril, :support_ops_req_options, [])
   end
 
   defp slack_webhook_url do

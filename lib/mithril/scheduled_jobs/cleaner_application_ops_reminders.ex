@@ -24,7 +24,7 @@ defmodule Mithril.ScheduledJobs.CleanerApplicationOpsReminders do
   defp remind_pending(cutoff, admin_url) do
     case Repo.query(
            """
-           SELECT id, name, email, phone, status, updated_at
+           SELECT id::text, name, email, phone, status, updated_at
            FROM public.cleaner_applications
            WHERE status = 'pending'
              AND ops_pending_review_reminder_sent_at IS NULL
@@ -68,7 +68,7 @@ defmodule Mithril.ScheduledJobs.CleanerApplicationOpsReminders do
   defp remind_stale_drafts(cutoff, admin_url) do
     case Repo.query(
            """
-           SELECT id, user_id, email, current_step, updated_at
+           SELECT id::text, user_id::text, email, current_step, updated_at
            FROM public.cleaner_application_drafts
            WHERE ops_stale_draft_reminder_sent_at IS NULL
              AND updated_at <= $1::timestamptz
@@ -114,7 +114,7 @@ defmodule Mithril.ScheduledJobs.CleanerApplicationOpsReminders do
       SET ops_pending_review_reminder_sent_at = now()
       WHERE id = $1::uuid AND ops_pending_review_reminder_sent_at IS NULL
       """,
-      [id]
+      [Ecto.UUID.dump!(id)]
     )
   end
 
@@ -125,7 +125,7 @@ defmodule Mithril.ScheduledJobs.CleanerApplicationOpsReminders do
       SET ops_stale_draft_reminder_sent_at = now()
       WHERE id = $1::uuid AND ops_stale_draft_reminder_sent_at IS NULL
       """,
-      [id]
+      [Ecto.UUID.dump!(id)]
     )
   end
 
