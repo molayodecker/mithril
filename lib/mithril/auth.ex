@@ -1,7 +1,7 @@
 defmodule Mithril.Auth do
   @moduledoc """
   Mithril login for API clients. Supports email/password, phone OTP,
-  Google, and Facebook, and issues JWTs.
+  Google, Facebook, and Sign in with Apple, and issues JWTs.
   """
 
   require Logger
@@ -29,7 +29,8 @@ defmodule Mithril.Auth do
       email_password: true,
       phone: SMS.configured?(),
       google: OAuth.google_configured?(),
-      facebook: OAuth.facebook_configured?()
+      facebook: OAuth.facebook_configured?(),
+      apple: OAuth.apple_configured?()
     }
   end
 
@@ -76,15 +77,18 @@ defmodule Mithril.Auth do
 
   def verify_otp(_, _), do: {:error, :invalid_otp}
 
-  def oauth(provider, token) when provider in ["google", "facebook"] and is_binary(token) do
-    with {:ok, identity} <- verify_oauth(provider, token),
+  def oauth(provider, token, opts \\ [])
+
+  def oauth(provider, token, opts)
+      when provider in ["google", "facebook", "apple"] and is_binary(token) and is_list(opts) do
+    with {:ok, identity} <- verify_oauth(provider, token, opts),
          {:ok, account} <- find_or_create_oauth_account(identity),
          {:ok, tokens} <- issue_session(account) do
       {:ok, tokens}
     end
   end
 
-  def oauth(_, _), do: {:error, :invalid_provider}
+  def oauth(_, _, _), do: {:error, :invalid_provider}
 
   def refresh(refresh_token) when is_binary(refresh_token) do
     hash = hash_refresh(refresh_token)
@@ -1153,9 +1157,9 @@ defmodule Mithril.Auth do
     end
   end
 
-  defp verify_oauth("google", token), do: OAuth.verify_google(token)
-  defp verify_oauth("facebook", token), do: OAuth.verify_facebook(token)
-  defp verify_oauth(_, _), do: {:error, :invalid_provider}
+  defp verify_oauth("google", token, _opts), do: OAuth.verify_google(token)
+  defp verify_oauth("facebook", token, _opts), do: OAuth.verify_facebook(token)
+  defp verify_oauth("apple", token, opts), do: OAuth.verify_apple(token, opts)
 
   defp find_or_create_oauth_account(identity) do
     lock_keys =
