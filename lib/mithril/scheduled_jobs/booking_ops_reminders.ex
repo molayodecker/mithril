@@ -2,6 +2,7 @@ defmodule Mithril.ScheduledJobs.BookingOpsReminders do
   @moduledoc false
 
   alias Mithril.BookingOps.UnassignedWaiting
+  alias Mithril.DbUuid
   alias Mithril.Repo
   alias Mithril.SupportOps
 
@@ -263,7 +264,7 @@ defmodule Mithril.ScheduledJobs.BookingOpsReminders do
     """
     A new booking was created.
 
-    Booking ID: #{row["id"]}
+    Booking ID: #{DbUuid.encode(row["id"])}
     Service: #{row["title"] || ""}
     Customer: #{customer_name(row, contacts)}
     Email: #{customer_email(row, contacts)}
@@ -281,7 +282,7 @@ defmodule Mithril.ScheduledJobs.BookingOpsReminders do
     """
     This paid booking has stayed confirmed for at least #{@confirmed_hours} hours.
 
-    Booking ID: #{row["id"]}
+    Booking ID: #{DbUuid.encode(row["id"])}
     Customer: #{customer_name(row, contacts)}
     Schedule: #{row["scheduled_date"]} #{row["scheduled_time"]}
     Status: #{row["status"]}
@@ -302,7 +303,7 @@ defmodule Mithril.ScheduledJobs.BookingOpsReminders do
     """
     #{prefix} Ops may need to assign manually or follow up with cleaners.
 
-    Booking ID: #{row["id"]}
+    Booking ID: #{DbUuid.encode(row["id"])}
     Service: #{row["title"] || ""}
     Customer: #{customer_name(row, contacts)}
     Email: #{customer_email(row, contacts)}
@@ -321,7 +322,7 @@ defmodule Mithril.ScheduledJobs.BookingOpsReminders do
     """
     Paid booking assignment was escalated (broadcast grace ended with no cleaner).
 
-    Booking ID: #{row["id"]}
+    Booking ID: #{DbUuid.encode(row["id"])}
     Customer: #{customer_name(row, contacts)}
     Schedule: #{row["scheduled_date"]} #{row["scheduled_time"]}
 

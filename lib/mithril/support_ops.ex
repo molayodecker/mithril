@@ -7,7 +7,9 @@ defmodule Mithril.SupportOps do
   alias Mithril.Notifications.Resend
 
   @slack_prefix "https://hooks.slack.com/"
+  @slack_username "Instaclean Alerts"
   @slack_body_max 2900
+  @slack_header_max 150
   @sms_max 320
   @default_compliance_email "support@tryinstaclean.com"
 
@@ -21,7 +23,7 @@ defmodule Mithril.SupportOps do
   @spec notify(%{subject: String.t(), plain_body: String.t()}) :: notify_result
   def notify(%{subject: subject, plain_body: plain_body}) do
     email_sent = send_ops_emails(subject, plain_body)
-    slack_sent = send_slack(plain_body)
+    slack_sent = send_slack(subject, plain_body)
     sms_sent = send_ops_sms_if_needed(plain_body, email_sent, slack_sent)
 
     %{
@@ -43,7 +45,7 @@ defmodule Mithril.SupportOps do
           notify_result
   def notify_payout_name_mismatch(%{subject: subject, plain_body: plain_body}) do
     email_sent = send_compliance_emails(subject, plain_body)
-    slack_sent = send_slack(plain_body)
+    slack_sent = send_slack(subject, plain_body)
     sms_sent = send_ops_sms_if_needed(plain_body, email_sent, slack_sent)
 
     %{
@@ -56,16 +58,20 @@ defmodule Mithril.SupportOps do
 
   @spec send_slack(String.t()) :: boolean()
   def send_slack(body) when is_binary(body) do
+    send_slack(@slack_username, body)
+  end
+
+  @spec send_slack(String.t(), String.t()) :: boolean()
+  def send_slack(subject, body) when is_binary(subject) and is_binary(body) do
     webhook = slack_webhook_url()
 
     if webhook == nil do
       false
     else
-      payload = %{
-        text: body |> String.trim() |> String.slice(0, @slack_body_max)
-      }
-
-      case Req.post(webhook, json: payload) do
+      case Req.post(
+             webhook,
+             Keyword.merge([json: slack_message(subject, body)], req_options())
+           ) do
         {:ok, %{status: status}} when status in 200..299 ->
           true
 
@@ -81,6 +87,71 @@ defmodule Mithril.SupportOps do
           false
       end
     end
+  end
+
+  @doc false
+  def slack_message(subject, body) when is_binary(subject) and is_binary(body) do
+    header = slack_header(subject)
+    trimmed = body |> String.trim() |> String.slice(0, @slack_body_max)
+
+    blocks =
+      [%{type: "header", text: %{type: "plain_text", text: header, emoji: true}}]
+      |> maybe_slack_body(trimmed)
+      |> maybe_admin_button(trimmed)
+
+    %{username: @slack_username, text: header, blocks: blocks}
+  end
+
+  defp slack_header(subject) do
+    header = subject |> String.trim() |> String.slice(0, @slack_header_max)
+
+    if header == "" do
+      @slack_username
+    else
+      header
+    end
+  end
+
+  defp maybe_slack_body(blocks, ""), do: blocks
+
+  defp maybe_slack_body(blocks, body) do
+    blocks ++
+      [
+        %{
+          type: "section",
+          text: %{type: "mrkdwn", text: "```#{escape_slack(body)}```"}
+        }
+      ]
+  end
+
+  defp maybe_admin_button(blocks, body) do
+    case Regex.run(~r/^Admin: (https:\/\/\S+)/m, body) do
+      [_, admin_url] ->
+        blocks ++
+          [
+            %{
+              type: "actions",
+              elements: [
+                %{
+                  type: "button",
+                  text: %{type: "plain_text", text: "Open admin", emoji: true},
+                  url: admin_url
+                }
+              ]
+            }
+          ]
+
+      _ ->
+        blocks
+    end
+  end
+
+  defp escape_slack(text) do
+    text
+    |> String.replace("&", "&amp;")
+    |> String.replace("<", "&lt;")
+    |> String.replace(">", "&gt;")
+    |> String.replace("```", "'''")
   end
 
   defp send_compliance_emails(subject, plain_body) do
@@ -157,6 +228,10 @@ defmodule Mithril.SupportOps do
     |> String.replace("&", "&amp;")
     |> String.replace("<", "&lt;")
     |> String.replace(">", "&gt;")
+  end
+
+  defp req_options do
+    Application.get_env(:mithril, :support_ops_req_options, [])
   end
 
   defp slack_webhook_url do

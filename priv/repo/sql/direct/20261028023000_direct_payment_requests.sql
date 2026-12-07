@@ -78,6 +78,31 @@ CREATE INDEX IF NOT EXISTS direct_payment_requests_booking_id_idx
   ON public.direct_payment_requests (booking_id)
   WHERE booking_id IS NOT NULL;
 
+-- Card and Apple Pay settle the same payment request as Paystack.
+ALTER TABLE public.direct_payment_requests
+  ADD COLUMN IF NOT EXISTS payment_method text
+    CHECK (payment_method IS NULL OR payment_method IN ('paystack', 'stripe'));
+
+ALTER TABLE public.direct_payment_requests
+  ADD COLUMN IF NOT EXISTS stripe_checkout_session_id text;
+
+ALTER TABLE public.direct_payment_requests
+  ADD COLUMN IF NOT EXISTS stripe_payment_intent_id text;
+
+ALTER TABLE public.direct_payment_requests
+  ADD COLUMN IF NOT EXISTS stripe_amount_minor integer;
+
+ALTER TABLE public.direct_payment_requests
+  ADD COLUMN IF NOT EXISTS stripe_currency text;
+
+CREATE UNIQUE INDEX IF NOT EXISTS direct_payment_requests_stripe_session_idx
+  ON public.direct_payment_requests (stripe_checkout_session_id)
+  WHERE stripe_checkout_session_id IS NOT NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS direct_payment_requests_stripe_intent_idx
+  ON public.direct_payment_requests (stripe_payment_intent_id)
+  WHERE stripe_payment_intent_id IS NOT NULL;
+
 CREATE INDEX IF NOT EXISTS direct_payment_requests_created_at_idx
   ON public.direct_payment_requests (created_at DESC);
 
@@ -88,6 +113,9 @@ CREATE TABLE IF NOT EXISTS public.direct_payment_request_references (
   payment_request_id uuid NOT NULL REFERENCES public.direct_payment_requests(id),
   created_at timestamptz NOT NULL DEFAULT now()
 );
+
+ALTER TABLE public.direct_payment_request_references
+  ADD COLUMN IF NOT EXISTS refund_requested_at timestamptz;
 
 CREATE INDEX IF NOT EXISTS direct_payment_request_references_request_idx
   ON public.direct_payment_request_references (payment_request_id);

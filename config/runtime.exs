@@ -123,12 +123,36 @@ if google_client_ids = System.get_env("GOOGLE_CLIENT_IDS") do
   config :mithril, :google_client_ids, google_client_ids
 end
 
+if apple_client_ids = System.get_env("APPLE_CLIENT_IDS") do
+  config :mithril, :apple_client_ids, apple_client_ids
+end
+
 if facebook_app_id = System.get_env("FACEBOOK_APP_ID") do
   config :mithril, :facebook_app_id, facebook_app_id
 end
 
 if facebook_app_secret = System.get_env("FACEBOOK_APP_SECRET") do
   config :mithril, :facebook_app_secret, facebook_app_secret
+end
+
+if messenger_verify_token = System.get_env("MESSENGER_VERIFY_TOKEN") do
+  config :mithril, :messenger_verify_token, messenger_verify_token
+end
+
+if messenger_page_access_token = System.get_env("MESSENGER_PAGE_ACCESS_TOKEN") do
+  config :mithril, :messenger_page_access_token, messenger_page_access_token
+end
+
+if messenger_page_id = System.get_env("MESSENGER_PAGE_ID") do
+  config :mithril, :messenger_page_id, messenger_page_id
+end
+
+if messenger_app_secret = System.get_env("MESSENGER_APP_SECRET") do
+  config :mithril, :messenger_app_secret, messenger_app_secret
+end
+
+if messenger_api_version = System.get_env("MESSENGER_API_VERSION") do
+  config :mithril, :messenger_api_version, messenger_api_version
 end
 
 if twilio_sid = System.get_env("TWILIO_ACCOUNT_SID") do

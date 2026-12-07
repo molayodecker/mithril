@@ -1179,12 +1179,37 @@ defmodule Mithril.AuthTest do
     assert session.user.email == "facebook@example.com"
   end
 
+  test "apple oauth issues a session from the identity token and raw nonce" do
+    issued =
+      Mithril.Auth.AppleIdentityToken.issue(raw_nonce: "22222222-2222-2222-2222-222222222222")
+
+    Application.put_env(:mithril, :test_apple_jwks, issued.jwks)
+
+    on_exit(fn -> Application.delete_env(:mithril, :test_apple_jwks) end)
+
+    assert {:ok, session} = Auth.oauth("apple", issued.token, nonce: issued.raw_nonce)
+    assert session.user.email == "apple@example.com"
+
+    response =
+      post(build_conn(), "/auth/oauth/apple", %{
+        "id_token" => issued.token,
+        "token" => issued.token,
+        "nonce" => issued.raw_nonce
+      })
+
+    body = json_response(response, 200)
+    assert body["user"]["email"] == "apple@example.com"
+    assert body["user"]["id"] == session.user.id
+    assert is_binary(body["access_token"])
+  end
+
   test "methods lists the Instaclean sign-in options" do
     assert Auth.methods() == %{
              email_password: true,
              phone: true,
              google: true,
-             facebook: true
+             facebook: true,
+             apple: true
            }
   end
 
@@ -1275,6 +1300,12 @@ defmodule Mithril.AuthTest do
              "name" => "Facebook User"
            }
          }}
+
+      String.contains?(url, "appleid.apple.com/auth/keys") ->
+        case Application.get_env(:mithril, :test_apple_jwks) do
+          jwks when is_map(jwks) -> {:ok, %{status: 200, body: jwks}}
+          _other -> {:error, :unexpected_url}
+        end
 
       true ->
         {:error, :unexpected_url}

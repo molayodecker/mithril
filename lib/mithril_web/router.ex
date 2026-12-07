@@ -85,6 +85,8 @@ defmodule MithrilWeb.Router do
   scope "/", MithrilWeb do
     pipe_through :whatsapp
 
+    get "/webhooks/meta/messenger", MessengerWebhookController, :verify
+    post "/webhooks/meta/messenger", MessengerWebhookController, :receive
     get "/webhooks/meta/whatsapp", WhatsAppCoexistenceController, :verify
     post "/webhooks/meta/whatsapp", WhatsAppCoexistenceController, :receive
 
@@ -174,6 +176,8 @@ defmodule MithrilWeb.Router do
     post "/worker-letters/:token/sign", DirectAdminContractsController, :sign_public_worker_letter
     get "/pay/:token", DirectPaymentRequestsController, :public_show
     post "/pay/:token/checkout", DirectPaymentRequestsController, :checkout
+    post "/pay/:token/stripe-checkout", DirectPaymentRequestsController, :stripe_checkout
+    post "/pay/:token/stripe-confirm", DirectPaymentRequestsController, :stripe_confirm
     post "/pay/:token/verify", DirectPaymentRequestsController, :verify
     # Catalog, worker list, and price preview do not use the caller id.
     # Booking writes stay behind :direct_gateway.
@@ -293,6 +297,9 @@ defmodule MithrilWeb.Router do
     post "/admin/notification-broadcast", DirectAdminNotificationsController, :broadcast
     post "/admin/notifications", DirectAdminNotificationsController, :create
     get "/admin/twilio/messages", DirectAdminTwilioController, :messages
+    get "/admin/messenger/threads", DirectAdminMessengerController, :index
+    get "/admin/messenger/messages", DirectAdminMessengerController, :messages
+    post "/admin/messenger/send", DirectAdminMessengerController, :send
     get "/admin/whatsapp/threads", DirectAdminWhatsAppController, :index
     get "/admin/whatsapp/lines", DirectAdminWhatsAppController, :lines
     post "/admin/whatsapp/coexistence/sync", DirectAdminWhatsAppController, :coexistence_sync
