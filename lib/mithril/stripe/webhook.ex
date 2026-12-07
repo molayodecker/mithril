@@ -18,11 +18,14 @@ defmodule Mithril.Stripe.Webhook do
          {:ok, payload} <- Jason.decode(raw_body),
          {:ok, event_type, intent} <- parse_event(payload) do
       case event_type do
-        "payment_intent.succeeded" -> reconcile_succeeded(intent)
-        "refund.updated" -> reconcile_refund(intent, event_type)
-        "refund.failed" -> reconcile_refund(intent, event_type)
-        "charge.refunded" -> reconcile_refund(intent, event_type)
-        _ -> {:ok, %{event: event_type, ignored: true}}
+        "payment_intent.succeeded" ->
+          reconcile_succeeded(intent)
+
+        type when type in ["refund.created", "refund.updated", "refund.failed"] ->
+          reconcile_refund(intent, type)
+
+        _ ->
+          {:ok, %{event: event_type, ignored: true}}
       end
     else
       {:error, %Jason.DecodeError{}} ->
@@ -72,47 +75,29 @@ defmodule Mithril.Stripe.Webhook do
   def reconcile_refund(object, event_type \\ "refund.updated") when is_map(object) do
     refund = normalize_refund_event(object, event_type)
 
-    with true <- refund.payment_intent_id != "",
-         true <- refund.currency in ["", "usd"],
+    with true <- refund.status in ["succeeded", "failed", "canceled"],
+         true <- refund.payment_intent_id != "" and refund.refund_id != "",
+         true <- refund.currency == "usd",
          {:ok, captured} <- captured_charge_minor(refund),
          {:ok, result} <- settle_refund(refund, captured) do
       {:ok, Map.put(result, :event, event_type)}
     else
-      false ->
-        {:error, :invalid_payload}
-
-      {:error, reason} ->
-        {:error, reason}
+      false -> {:ok, %{event: event_type, ignored: true}}
+      {:error, reason} -> {:error, reason}
     end
   end
 
-  defp normalize_refund_event(%{"object" => "charge"} = charge, _event_type) do
-    amount_refunded = integer(charge["amount_refunded"])
-
-    %{
-      payment_intent_id: payment_intent_id(charge["payment_intent"]),
-      amount_minor: amount_refunded,
-      charge_amount_minor: integer(charge["amount"]),
-      currency: charge["currency"] |> string() |> String.downcase(),
-      status: if(amount_refunded > 0, do: "succeeded", else: "pending"),
-      refund_id: nil
-    }
-  end
-
   defp normalize_refund_event(refund, event_type) do
-    status =
-      cond do
-        event_type == "refund.failed" -> "failed"
-        true -> refund |> field("status") |> string() |> String.downcase()
-      end
+    status = if event_type == "refund.failed", do: "failed", else: string(field(refund, "status"))
+    metadata = field(refund, "metadata")
 
     %{
       payment_intent_id: payment_intent_id(field(refund, "payment_intent")),
       amount_minor: integer(field(refund, "amount")),
-      charge_amount_minor: nil,
       currency: refund |> field("currency") |> string() |> String.downcase(),
-      status: status,
-      refund_id: refund |> field("id") |> string()
+      status: String.downcase(status),
+      refund_id: refund |> field("id") |> string(),
+      cancellation_key: metadata |> field("booking_refund_id") |> string()
     }
   end
 
@@ -122,21 +107,16 @@ defmodule Mithril.Stripe.Webhook do
 
   defp payment_intent_id(_), do: ""
 
-  defp captured_charge_minor(%{charge_amount_minor: amount})
-       when is_integer(amount) and amount > 0 do
-    {:ok, amount}
-  end
-
   defp captured_charge_minor(%{payment_intent_id: payment_intent_id}) do
     case Stripe.fetch_payment_intent(payment_intent_id) do
       {:ok, intent} ->
         received = integer(intent[:amount_received] || intent["amount_received"])
-        amount = integer(intent[:amount] || intent["amount"])
+        currency = string(intent[:currency] || intent["currency"])
 
-        cond do
-          received > 0 -> {:ok, received}
-          amount > 0 -> {:ok, amount}
-          true -> {:error, :invalid_payload}
+        if received > 0 and String.downcase(currency) == "usd" do
+          {:ok, received}
+        else
+          {:error, :invalid_payload}
         end
 
       {:error, :not_found} ->
@@ -147,13 +127,9 @@ defmodule Mithril.Stripe.Webhook do
     end
   end
 
-  defp settle_refund(%{status: status}, _captured) when status in ["pending", ""] do
-    {:ok, %{ignored: true, reason: "refund_pending"}}
-  end
-
   defp settle_refund(refund, captured) do
     Repo.transaction(fn ->
-      case lock_stripe_refund(refund.payment_intent_id) do
+      case lock_stripe_refund(refund) do
         nil ->
           %{ignored: true, reason: "unknown_payment_intent"}
 
@@ -174,11 +150,6 @@ defmodule Mithril.Stripe.Webhook do
     end
   end
 
-  defp apply_stripe_refund(row, %{status: "failed"}, _captured) do
-    mark_stripe_refund_failed(row.id, "Stripe reported the refund failed.")
-    %{refund_status: "failed"}
-  end
-
   defp apply_stripe_refund(row, refund, captured) do
     expected = DirectBookingCancels.stripe_refund_amount_minor(captured, row.refund_percent)
     payment_status = DirectCancellation.payment_status_after_refund(row.refund_percent)
@@ -187,13 +158,20 @@ defmodule Mithril.Stripe.Webhook do
       refund.amount_minor != expected or expected <= 0 ->
         Repo.rollback(:amount_mismatch)
 
+      refund.status in ["failed", "canceled"] and row.status in ["pending", "manual_review"] ->
+        mark_stripe_refund_failed(row.id, "Stripe reported the refund #{refund.status}.")
+        %{refund_status: "failed"}
+
+      refund.status != "succeeded" ->
+        %{ignored: true, reason: "non_pending_terminal", refund_status: row.status}
+
       row.status == "processed" ->
-        heal_booking_payment_status(row.booking_uuid, payment_status)
+        Mithril.BookingRefunds.heal_booking_payment_status(row.booking_uuid, payment_status)
         %{already_processed: true, refund_status: "processed", payment_status: payment_status}
 
       row.status in ["pending", "manual_review"] ->
         mark_stripe_refund_processed(row.id, refund.refund_id)
-        heal_booking_payment_status(row.booking_uuid, payment_status)
+        Mithril.BookingRefunds.heal_booking_payment_status(row.booking_uuid, payment_status)
 
         %{
           refund_status: "processed",
@@ -206,19 +184,29 @@ defmodule Mithril.Stripe.Webhook do
     end
   end
 
-  defp lock_stripe_refund(payment_intent_id) do
+  defp lock_stripe_refund(refund) do
     case Repo.query(
            """
            SELECT br.id, br.booking_id, br.refund_percent, br.status
            FROM public.booking_refunds br
-           JOIN public.payment_attempts pa ON pa.booking_id = br.booking_id
-           WHERE pa.provider = 'stripe'
+           JOIN public.bookings b ON b.id = br.booking_id
+           JOIN public.payment_attempts pa
+             ON pa.booking_id = b.id AND pa.reference = b.reference
+           WHERE b.payment_method = 'stripe'
+             AND pa.provider = 'stripe'
+             AND pa.status = 'paid'
              AND pa.stripe_payment_intent_id = $1
-           ORDER BY br.created_at DESC
-           LIMIT 1
-           FOR UPDATE OF br
+             AND br.paystack_transaction_reference IS NULL
+             AND (
+               br.paystack_refund_reference = $2
+               OR (
+                 br.paystack_refund_reference IS NULL
+                 AND $3 = 'booking-refund-' || br.id::text
+               )
+             )
+           FOR UPDATE OF b, br
            """,
-           [payment_intent_id]
+           [refund.payment_intent_id, refund.refund_id, refund.cancellation_key]
          ) do
       {:ok, %{rows: [[id, booking_uuid, percent, status]]}} ->
         %{
@@ -273,27 +261,11 @@ defmodule Mithril.Stripe.Webhook do
     end
   end
 
-  defp heal_booking_payment_status(_booking_uuid, nil), do: :ok
-
-  defp heal_booking_payment_status(booking_uuid, payment_status) do
-    case Repo.query(
-           """
-           UPDATE public.bookings
-           SET payment_status = $2,
-               updated_at = now()
-           WHERE id = $1
-             AND payment_status IS DISTINCT FROM $2
-           """,
-           [booking_uuid, payment_status]
-         ) do
-      {:ok, _} -> :ok
-      {:error, error} -> Repo.rollback(error)
-    end
-  end
-
   defp field(map, key) when is_map(map) do
     Map.get(map, key) || Map.get(map, String.to_atom(key))
   end
+
+  defp field(_, _), do: nil
 
   defp notify_settled_assignment(%{assignment_notify: true, booking_id: booking_id})
        when is_binary(booking_id) do

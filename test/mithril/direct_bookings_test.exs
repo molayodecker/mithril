@@ -2514,6 +2514,7 @@ defmodule Mithril.DirectBookingsTest do
     customer_id = Ecto.UUID.generate()
     payment_intent_id = "pi_apple_pending"
     put_stripe_charge!(payment_intent_id, 2_500)
+    put_stripe_charge!("pi_old_attempt", 2_500)
     Application.put_env(:mithril, :stripe_test_refund_status, "pending")
 
     booking_id =
@@ -2524,34 +2525,106 @@ defmodule Mithril.DirectBookingsTest do
       )
 
     insert_stripe_attempt!(booking_id, "T_stripe_pending", payment_intent_id)
+    insert_stripe_attempt!(booking_id, "T_stripe_old", "pi_old_attempt")
 
     assert {:ok, result} = DirectBookingCancels.cancel(customer_id, booking_id, %{})
     assert result.refundStatus == "pending"
     assert result.paymentStatus == "paid"
     assert result.successMessage =~ "currency you were charged"
 
+    assert [%{id: refund_id, payment_intent: ^payment_intent_id}] =
+             Application.get_env(:mithril, :stripe_test_refunds)
+
+    event = %{
+      "id" => refund_id,
+      "object" => "refund",
+      "payment_intent" => payment_intent_id,
+      "amount" => 2_500,
+      "currency" => "usd",
+      "status" => "succeeded"
+    }
+
+    assert {:ok, %{ignored: true}} =
+             Webhook.reconcile_refund(%{event | "id" => "re_unrelated"})
+
+    assert {:ok, %{ignored: true}} =
+             Webhook.reconcile_refund(%{event | "payment_intent" => "pi_old_attempt"})
+
+    assert {:ok, %{ignored: true}} =
+             Webhook.reconcile_refund(%{event | "status" => "requires_action"})
+
     assert {:error, :amount_mismatch} =
-             Webhook.reconcile_refund(%{
-               "object" => "refund",
-               "payment_intent" => payment_intent_id,
-               "amount" => 19_350,
-               "currency" => "usd",
-               "status" => "succeeded"
-             })
+             Webhook.reconcile_refund(%{event | "amount" => 19_350})
 
     assert {:ok, %{refund_status: "processed", payment_status: "refunded"}} =
-             Webhook.reconcile_refund(%{
-               "object" => "charge",
-               "payment_intent" => payment_intent_id,
-               "amount" => 2_500,
-               "amount_refunded" => 2_500,
-               "currency" => "usd",
-               "refunded" => true
-             })
+             Webhook.reconcile_refund(event)
 
     assert [["refunded"]] =
              Repo.query!(
                "SELECT payment_status FROM public.bookings WHERE id = $1",
+               [Ecto.UUID.dump!(booking_id)]
+             ).rows
+  end
+
+  test "rolls back Stripe settlement when the booking payment update fails" do
+    customer_id = Ecto.UUID.generate()
+    payment_intent_id = "pi_atomic_refund"
+    put_stripe_charge!(payment_intent_id, 2_500)
+
+    booking_id =
+      insert_booking!(customer_id, Date.add(Date.utc_today(), 3), ~T[10:00:00], "scheduled",
+        payment_status: "paid",
+        payment_method: "stripe",
+        reference: "T_stripe_atomic"
+      )
+
+    insert_stripe_attempt!(booking_id, "T_stripe_atomic", payment_intent_id)
+
+    Repo.query!("""
+    ALTER TABLE public.bookings ADD CHECK (payment_status <> 'refunded')
+    """)
+
+    assert {:ok, %{refundStatus: "manual_review", paymentStatus: "paid"}} =
+             DirectBookingCancels.cancel(customer_id, booking_id, %{})
+
+    assert [["manual_review", "paid"]] =
+             Repo.query!(
+               """
+               SELECT br.status, b.payment_status
+               FROM public.booking_refunds br
+               JOIN public.bookings b ON b.id = br.booking_id
+               WHERE b.id = $1
+               """,
+               [Ecto.UUID.dump!(booking_id)]
+             ).rows
+  end
+
+  test "a canceled Stripe refund leaves the booking payment paid" do
+    customer_id = Ecto.UUID.generate()
+    payment_intent_id = "pi_canceled_refund"
+    put_stripe_charge!(payment_intent_id, 2_500)
+    Application.put_env(:mithril, :stripe_test_refund_status, "canceled")
+
+    booking_id =
+      insert_booking!(customer_id, Date.add(Date.utc_today(), 3), ~T[10:00:00], "scheduled",
+        payment_status: "paid",
+        payment_method: "stripe",
+        reference: "T_stripe_canceled"
+      )
+
+    insert_stripe_attempt!(booking_id, "T_stripe_canceled", payment_intent_id)
+
+    assert {:ok, %{refundStatus: "failed", paymentStatus: "paid"}} =
+             DirectBookingCancels.cancel(customer_id, booking_id, %{})
+
+    assert [["failed", "paid"]] =
+             Repo.query!(
+               """
+               SELECT br.status, b.payment_status
+               FROM public.booking_refunds br
+               JOIN public.bookings b ON b.id = br.booking_id
+               WHERE b.id = $1
+               """,
                [Ecto.UUID.dump!(booking_id)]
              ).rows
   end

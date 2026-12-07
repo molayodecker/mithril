@@ -494,7 +494,7 @@ defmodule Mithril.DirectBookingCancels do
   end
 
   defp finalize_stripe_refund(result) do
-    with {:ok, attempt} <- paid_stripe_attempt(result.booking_id),
+    with {:ok, attempt} <- paid_stripe_attempt(result.booking_id, result.reference),
          {:ok, intent} <- Stripe.fetch_payment_intent(attempt.stripe_payment_intent_id),
          :ok <- stripe_intent_ready(intent),
          {:ok, refund_minor} <- stripe_refund_minor(intent, result.refund_percent) do
@@ -522,27 +522,7 @@ defmodule Mithril.DirectBookingCancels do
 
     case Stripe.refund_payment(attrs) do
       {:ok, refund} ->
-        store_provider_refund_reference(result.refund_id, refund)
-
-        if stripe_refund_succeeded?(refund) do
-          payment_status = DirectCancellation.payment_status_after_refund(result.refund_percent)
-          mark_refund_processed(result.refund_id, result.booking_id, payment_status)
-
-          {:ok,
-           %{
-             result.payload
-             | refundStatus: "processed",
-               paymentStatus: payment_status || result.payload.paymentStatus,
-               successMessage: stripe_processed_message(result.payload)
-           }}
-        else
-          {:ok,
-           %{
-             result.payload
-             | refundStatus: "pending",
-               successMessage: stripe_pending_message(result.payload.successMessage)
-           }}
-        end
+        settle_stripe_response(result, attrs, refund)
 
       {:error, reason} when reason in [:provider_unavailable, :payment_not_configured] ->
         manual_review_refund(result, reason, "Stripe")
@@ -557,19 +537,66 @@ defmodule Mithril.DirectBookingCancels do
     end
   end
 
-  defp paid_stripe_attempt(booking_id) do
+  defp settle_stripe_response(result, attrs, refund) do
+    status = refund |> intent_value(:status) |> to_string() |> String.downcase()
+    reference = paystack_refund_reference(refund)
+
+    if status in ["succeeded", "failed", "canceled"] do
+      event = %{
+        "id" => reference,
+        "payment_intent" => attrs.payment_intent_id,
+        "amount" => intent_value(refund, :amount),
+        "currency" => "usd",
+        "status" => status,
+        "metadata" => %{"booking_refund_id" => attrs.idempotency_key}
+      }
+
+      case Mithril.Stripe.Webhook.reconcile_refund(event) do
+        {:ok, %{refund_status: "processed", payment_status: payment_status}} ->
+          {:ok,
+           %{
+             result.payload
+             | refundStatus: "processed",
+               paymentStatus: payment_status,
+               successMessage: stripe_processed_message(result.payload)
+           }}
+
+        {:ok, %{refund_status: "failed"}} ->
+          {:ok, failed_refund_payload(result)}
+
+        other ->
+          manual_review_refund(result, other, "Stripe")
+      end
+    else
+      case store_paystack_reference(result.refund_id, refund) do
+        {:ok, _} ->
+          {:ok,
+           %{
+             result.payload
+             | refundStatus: "pending",
+               successMessage: stripe_pending_message(result.payload.successMessage)
+           }}
+
+        {:error, reason} ->
+          manual_review_refund(result, reason, "Stripe")
+      end
+    end
+  end
+
+  defp paid_stripe_attempt(booking_id, reference) do
     case Repo.query(
            """
            SELECT stripe_payment_intent_id
            FROM public.payment_attempts
            WHERE booking_id = $1
+             AND reference = $2
              AND provider = 'stripe'
              AND status = 'paid'
              AND stripe_payment_intent_id IS NOT NULL
            ORDER BY paid_at DESC NULLS LAST, updated_at DESC
            LIMIT 1
            """,
-           [dump!(booking_id)]
+           [dump!(booking_id), reference]
          ) do
       {:ok, %{rows: [[payment_intent_id]]}} when is_binary(payment_intent_id) ->
         {:ok, %{stripe_payment_intent_id: payment_intent_id}}
@@ -615,26 +642,7 @@ defmodule Mithril.DirectBookingCancels do
     end
   end
 
-  defp captured_stripe_minor(intent) do
-    received = intent_integer(intent, :amount_received)
-    amount = intent_integer(intent, :amount)
-
-    cond do
-      is_integer(received) and received > 0 -> received
-      is_integer(amount) and amount > 0 -> amount
-      true -> nil
-    end
-  end
-
-  defp stripe_refund_succeeded?(%{status: status}) when is_binary(status) do
-    String.downcase(status) == "succeeded"
-  end
-
-  defp stripe_refund_succeeded?(%{"status" => status}) when is_binary(status) do
-    String.downcase(status) == "succeeded"
-  end
-
-  defp stripe_refund_succeeded?(_), do: false
+  defp captured_stripe_minor(intent), do: intent_integer(intent, :amount_received)
 
   defp stripe_pending_message(message) when is_binary(message) do
     String.replace(
@@ -687,10 +695,6 @@ defmodule Mithril.DirectBookingCancels do
      }}
   end
 
-  defp store_provider_refund_reference(refund_id, refund) do
-    store_paystack_reference(refund_id, refund)
-  end
-
   defp store_paystack_reference(refund_id, refund) do
     reference = paystack_refund_reference(refund)
 
@@ -720,32 +724,6 @@ defmodule Mithril.DirectBookingCancels do
         "#{provider} refund outcome is unknown; verify provider state before retrying: #{failure_reason(reason)}"
       ]
     )
-  end
-
-  defp mark_refund_processed(refund_id, booking_id, payment_status) do
-    Repo.query(
-      """
-      UPDATE public.booking_refunds
-      SET status = 'processed',
-          failure_reason = NULL,
-          updated_at = now()
-      WHERE id = $1 AND status = 'pending'
-      """,
-      [dump!(refund_id)]
-    )
-
-    if is_binary(payment_status) do
-      Repo.query(
-        """
-        UPDATE public.bookings
-        SET payment_status = $2,
-            updated_at = now()
-        WHERE id = $1
-          AND payment_status = 'paid'
-        """,
-        [dump!(booking_id), payment_status]
-      )
-    end
   end
 
   defp mark_refund_failed(refund_id, reason) do
