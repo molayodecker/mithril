@@ -11,6 +11,9 @@ defmodule MithrilWeb.DirectPaymentRequestsController do
     List,
     Public,
     Request,
+    StripeCheckout,
+    StripeCheckoutRequest,
+    StripeConfirmRequest,
     VerifyRequest
   }
 
@@ -146,6 +149,47 @@ defmodule MithrilWeb.DirectPaymentRequestsController do
 
   def checkout(conn, %{"token" => token} = params) do
     respond(conn, DirectPaymentRequests.checkout(token, params))
+  end
+
+  operation(:stripe_checkout,
+    operation_id: "direct.checkoutPublicPaymentRequestStripe",
+    summary: "Start Stripe Checkout for a public payment request",
+    description:
+      "Hosted Stripe Checkout accepts cards and Apple Pay. The request stays in GHS; Stripe charges the converted USD amount. A paid request cannot be paid again.",
+    parameters: [
+      token: [
+        in: :path,
+        schema: %Schema{type: :string},
+        required: true,
+        description: "Public payment token"
+      ]
+    ],
+    request_body: {"Stripe checkout", "application/json", StripeCheckoutRequest, required: false},
+    responses: [ok: {"Stripe checkout", "application/json", StripeCheckout}]
+  )
+
+  def stripe_checkout(conn, %{"token" => token} = params) do
+    respond(conn, DirectPaymentRequests.stripe_checkout(token, params))
+  end
+
+  operation(:stripe_confirm,
+    operation_id: "direct.confirmPublicPaymentRequestStripe",
+    summary: "Mark a payment request paid after Stripe Checkout",
+    parameters: [
+      token: [
+        in: :path,
+        schema: %Schema{type: :string},
+        required: true,
+        description: "Public payment token"
+      ]
+    ],
+    request_body:
+      {"Stripe confirmation", "application/json", StripeConfirmRequest, required: true},
+    responses: [ok: {"Payment request", "application/json", Public}]
+  )
+
+  def stripe_confirm(conn, %{"token" => token} = params) do
+    respond(conn, DirectPaymentRequests.confirm_stripe(token, params["sessionId"]))
   end
 
   operation(:verify,

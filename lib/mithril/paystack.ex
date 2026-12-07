@@ -253,7 +253,7 @@ defmodule Mithril.Paystack.HTTP do
 
   @impl true
   def refund(attrs) do
-    with {:ok, secret} <- secret_key() do
+    with {:ok, secret} <- secret_key(attrs) do
       body =
         %{transaction: attrs.transaction}
         |> maybe_put(:amount, Map.get(attrs, :amount))
