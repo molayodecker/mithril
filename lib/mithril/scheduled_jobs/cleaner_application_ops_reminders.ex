@@ -54,7 +54,7 @@ defmodule Mithril.ScheduledJobs.CleanerApplicationOpsReminders do
           if SupportOps.delivered?(
                SupportOps.notify(%{subject: subject_pending(), plain_body: body})
              ) do
-            stamp_pending(id)
+            stamp_pending(id, updated_at)
           end
         end)
 
@@ -96,7 +96,7 @@ defmodule Mithril.ScheduledJobs.CleanerApplicationOpsReminders do
           if SupportOps.delivered?(
                SupportOps.notify(%{subject: subject_draft(), plain_body: body})
              ) do
-            stamp_draft(id)
+            stamp_draft(id, updated_at)
           end
         end)
 
@@ -107,25 +107,30 @@ defmodule Mithril.ScheduledJobs.CleanerApplicationOpsReminders do
     end
   end
 
-  defp stamp_pending(id) do
+  defp stamp_pending(id, updated_at) do
     Repo.query!(
       """
       UPDATE public.cleaner_applications
       SET ops_pending_review_reminder_sent_at = now()
-      WHERE id = $1::uuid AND ops_pending_review_reminder_sent_at IS NULL
+      WHERE id = $1::uuid
+        AND status = 'pending'
+        AND updated_at = $2::timestamptz
+        AND ops_pending_review_reminder_sent_at IS NULL
       """,
-      [Ecto.UUID.dump!(id)]
+      [Ecto.UUID.dump!(id), updated_at]
     )
   end
 
-  defp stamp_draft(id) do
+  defp stamp_draft(id, updated_at) do
     Repo.query!(
       """
       UPDATE public.cleaner_application_drafts
       SET ops_stale_draft_reminder_sent_at = now()
-      WHERE id = $1::uuid AND ops_stale_draft_reminder_sent_at IS NULL
+      WHERE id = $1::uuid
+        AND updated_at = $2::timestamptz
+        AND ops_stale_draft_reminder_sent_at IS NULL
       """,
-      [Ecto.UUID.dump!(id)]
+      [Ecto.UUID.dump!(id), updated_at]
     )
   end
 

@@ -93,6 +93,37 @@ defmodule Mithril.ScheduledJobs.CleanerApplicationOpsRemindersTest do
     refute_receive {:slack, _}, 50
   end
 
+  test "a draft saved during Slack delivery remains eligible after it goes stale again" do
+    draft_id = Ecto.UUID.bingenerate()
+    old = DateTime.add(DateTime.utc_now(), -72 * 3600, :second)
+
+    Repo.query!(
+      "INSERT INTO public.cleaner_application_drafts (id, updated_at) VALUES ($1, $2)",
+      [draft_id, old]
+    )
+
+    Req.Test.expect(__MODULE__, fn conn ->
+      Repo.query!(
+        "UPDATE public.cleaner_application_drafts SET updated_at = now() WHERE id = $1",
+        [draft_id]
+      )
+
+      Req.Test.json(conn, %{ok: true})
+    end)
+
+    assert :ok = CleanerApplicationOpsReminders.run()
+
+    assert %{rows: [[nil]]} =
+             Repo.query!(
+               """
+               SELECT ops_stale_draft_reminder_sent_at
+               FROM public.cleaner_application_drafts
+               WHERE id = $1
+               """,
+               [draft_id]
+             )
+  end
+
   defp slack_body(%{"blocks" => blocks}) do
     Enum.find_value(blocks, "", fn
       %{"type" => "section", "text" => %{"text" => text}} -> text
