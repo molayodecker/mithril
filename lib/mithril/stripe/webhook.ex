@@ -4,6 +4,8 @@ defmodule Mithril.Stripe.Webhook do
   require Logger
 
   alias Mithril.DirectAssignmentNotify
+  alias Mithril.DirectBookingCancels
+  alias Mithril.DirectCancellation
   alias Mithril.DirectPaymentRequests
   alias Mithril.Repo
   alias Mithril.Stripe
@@ -17,8 +19,14 @@ defmodule Mithril.Stripe.Webhook do
          {:ok, payload} <- Jason.decode(raw_body),
          {:ok, event_type, intent} <- parse_event(payload) do
       case event_type do
-        "payment_intent.succeeded" -> reconcile_succeeded(intent)
-        _ -> {:ok, %{event: event_type, ignored: true}}
+        "payment_intent.succeeded" ->
+          reconcile_succeeded(intent)
+
+        type when type in ["refund.created", "refund.updated", "refund.failed"] ->
+          reconcile_refund(intent, type)
+
+        _ ->
+          {:ok, %{event: event_type, ignored: true}}
       end
     else
       {:error, %Jason.DecodeError{}} ->
@@ -63,6 +71,202 @@ defmodule Mithril.Stripe.Webhook do
         {:error, reason}
     end
   end
+
+  @doc false
+  def reconcile_refund(object, event_type \\ "refund.updated") when is_map(object) do
+    refund = normalize_refund_event(object, event_type)
+
+    with true <- refund.status in ["succeeded", "failed", "canceled"],
+         true <- refund.payment_intent_id != "" and refund.refund_id != "",
+         true <- refund.currency == "usd",
+         {:ok, captured} <- captured_charge_minor(refund),
+         {:ok, result} <- settle_refund(refund, captured) do
+      {:ok, Map.put(result, :event, event_type)}
+    else
+      false -> {:ok, %{event: event_type, ignored: true}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp normalize_refund_event(refund, event_type) do
+    status = if event_type == "refund.failed", do: "failed", else: string(field(refund, "status"))
+    metadata = field(refund, "metadata")
+
+    %{
+      payment_intent_id: payment_intent_id(field(refund, "payment_intent")),
+      amount_minor: integer(field(refund, "amount")),
+      currency: refund |> field("currency") |> string() |> String.downcase(),
+      status: String.downcase(status),
+      refund_id: refund |> field("id") |> string(),
+      cancellation_key: metadata |> field("booking_refund_id") |> string()
+    }
+  end
+
+  defp payment_intent_id(value) when is_binary(value), do: String.trim(value)
+
+  defp payment_intent_id(%{"id" => id}) when is_binary(id), do: String.trim(id)
+
+  defp payment_intent_id(_), do: ""
+
+  defp captured_charge_minor(%{payment_intent_id: payment_intent_id}) do
+    case Stripe.fetch_payment_intent(payment_intent_id) do
+      {:ok, intent} ->
+        received = integer(intent[:amount_received] || intent["amount_received"])
+        currency = string(intent[:currency] || intent["currency"])
+
+        if received > 0 and String.downcase(currency) == "usd" do
+          {:ok, received}
+        else
+          {:error, :invalid_payload}
+        end
+
+      {:error, :not_found} ->
+        {:error, :invalid_payload}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp settle_refund(refund, captured) do
+    Repo.transaction(fn ->
+      case lock_stripe_refund(refund) do
+        nil ->
+          %{ignored: true, reason: "unknown_payment_intent"}
+
+        row ->
+          apply_stripe_refund(row, refund, captured)
+      end
+    end)
+    |> case do
+      {:ok, result} ->
+        {:ok, result}
+
+      {:error, reason} when is_atom(reason) ->
+        {:error, reason}
+
+      {:error, error} ->
+        Logger.error("Stripe refund webhook database error: #{inspect(error)}")
+        {:error, :database_unavailable}
+    end
+  end
+
+  defp apply_stripe_refund(row, refund, captured) do
+    expected = DirectBookingCancels.stripe_refund_amount_minor(captured, row.refund_percent)
+    payment_status = DirectCancellation.payment_status_after_refund(row.refund_percent)
+
+    cond do
+      refund.amount_minor != expected or expected <= 0 ->
+        Repo.rollback(:amount_mismatch)
+
+      refund.status in ["failed", "canceled"] and row.status in ["pending", "manual_review"] ->
+        mark_stripe_refund_failed(row.id, "Stripe reported the refund #{refund.status}.")
+        %{refund_status: "failed"}
+
+      refund.status != "succeeded" ->
+        %{ignored: true, reason: "non_pending_terminal", refund_status: row.status}
+
+      row.status == "processed" ->
+        Mithril.BookingRefunds.heal_booking_payment_status(row.booking_uuid, payment_status)
+        %{already_processed: true, refund_status: "processed", payment_status: payment_status}
+
+      row.status in ["pending", "manual_review"] ->
+        mark_stripe_refund_processed(row.id, refund.refund_id)
+        Mithril.BookingRefunds.heal_booking_payment_status(row.booking_uuid, payment_status)
+
+        %{
+          refund_status: "processed",
+          payment_status: payment_status,
+          settled: not is_nil(payment_status)
+        }
+
+      true ->
+        %{ignored: true, reason: "non_pending_terminal", refund_status: row.status}
+    end
+  end
+
+  defp lock_stripe_refund(refund) do
+    case Repo.query(
+           """
+           SELECT br.id, br.booking_id, br.refund_percent, br.status
+           FROM public.booking_refunds br
+           JOIN public.bookings b ON b.id = br.booking_id
+           JOIN public.payment_attempts pa
+             ON pa.booking_id = b.id AND pa.reference = b.reference
+           WHERE b.payment_method = 'stripe'
+             AND pa.provider = 'stripe'
+             AND pa.status = 'paid'
+             AND pa.stripe_payment_intent_id = $1
+             AND br.paystack_transaction_reference IS NULL
+             AND (
+               br.paystack_refund_reference = $2
+               OR (
+                 br.paystack_refund_reference IS NULL
+                 AND $3 = 'booking-refund-' || br.id::text
+               )
+             )
+           FOR UPDATE OF b, br
+           """,
+           [refund.payment_intent_id, refund.refund_id, refund.cancellation_key]
+         ) do
+      {:ok, %{rows: [[id, booking_uuid, percent, status]]}} ->
+        %{
+          id: id,
+          booking_uuid: booking_uuid,
+          refund_percent: amount_to_integer(percent),
+          status: to_string(status)
+        }
+
+      {:ok, %{rows: []}} ->
+        nil
+
+      {:error, error} ->
+        Repo.rollback(error)
+    end
+  end
+
+  defp mark_stripe_refund_processed(refund_id, refund_reference) do
+    reference = if refund_reference in [nil, ""], do: nil, else: refund_reference
+
+    case Repo.query(
+           """
+           UPDATE public.booking_refunds
+           SET status = 'processed',
+               paystack_refund_reference = COALESCE($2, paystack_refund_reference),
+               failure_reason = NULL,
+               updated_at = now()
+           WHERE id = $1
+             AND status IN ('pending', 'manual_review')
+           """,
+           [refund_id, reference]
+         ) do
+      {:ok, _} -> :ok
+      {:error, error} -> Repo.rollback(error)
+    end
+  end
+
+  defp mark_stripe_refund_failed(refund_id, reason) do
+    case Repo.query(
+           """
+           UPDATE public.booking_refunds
+           SET status = 'failed',
+               failure_reason = $2,
+               updated_at = now()
+           WHERE id = $1
+             AND status IN ('pending', 'manual_review')
+           """,
+           [refund_id, reason]
+         ) do
+      {:ok, _} -> :ok
+      {:error, error} -> Repo.rollback(error)
+    end
+  end
+
+  defp field(map, key) when is_map(map) do
+    Map.get(map, key) || Map.get(map, String.to_atom(key))
+  end
+
+  defp field(_, _), do: nil
 
   defp notify_settled_assignment(%{assignment_notify: true, booking_id: booking_id})
        when is_binary(booking_id) do

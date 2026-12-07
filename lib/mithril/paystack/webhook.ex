@@ -726,7 +726,7 @@ defmodule Mithril.Paystack.Webhook do
         Repo.rollback(:amount_mismatch)
 
       refund.status == "processed" and event.type == "refund.processed" ->
-        heal_booking_payment_status(refund.booking_uuid, payment_status)
+        Mithril.BookingRefunds.heal_booking_payment_status(refund.booking_uuid, payment_status)
         maybe_store_refund_reference(refund.id, refund_reference)
         %{already_processed: true, refund_status: "processed"}
 
@@ -769,7 +769,7 @@ defmodule Mithril.Paystack.Webhook do
             else: nil
 
         update_refund!(refund.id, "processed", refund_reference, reason)
-        heal_booking_payment_status(refund.booking_uuid, payment_status)
+        Mithril.BookingRefunds.heal_booking_payment_status(refund.booking_uuid, payment_status)
 
         %{
           refund_status: "processed",
@@ -903,24 +903,6 @@ defmodule Mithril.Paystack.Webhook do
            WHERE id = $1
            """,
            [id, refund_reference]
-         ) do
-      {:ok, _} -> :ok
-      {:error, error} -> Repo.rollback(error)
-    end
-  end
-
-  defp heal_booking_payment_status(_booking_uuid, nil), do: :ok
-
-  defp heal_booking_payment_status(booking_uuid, payment_status) do
-    case Repo.query(
-           """
-           UPDATE public.bookings
-           SET payment_status = $2,
-               updated_at = now()
-           WHERE id = $1
-             AND payment_status IS DISTINCT FROM $2
-           """,
-           [booking_uuid, payment_status]
          ) do
       {:ok, _} -> :ok
       {:error, error} -> Repo.rollback(error)

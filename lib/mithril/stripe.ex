@@ -5,6 +5,7 @@ defmodule Mithril.Stripe do
   @callback fetch_payment_intent(String.t()) :: {:ok, map()} | {:error, term()}
   @callback cancel_payment_intent(String.t()) :: :ok | {:error, term()}
   @callback refund_payment_intent(String.t()) :: :ok | {:error, term()}
+  @callback refund_payment(map()) :: {:ok, map()} | {:error, term()}
   @callback create_checkout_session(map()) :: {:ok, map()} | {:error, term()}
   @callback fetch_checkout_session(String.t()) :: {:ok, map()} | {:error, term()}
 
@@ -12,6 +13,7 @@ defmodule Mithril.Stripe do
   def fetch_payment_intent(id) when is_binary(id), do: adapter().fetch_payment_intent(id)
   def cancel_payment_intent(id) when is_binary(id), do: adapter().cancel_payment_intent(id)
   def refund_payment_intent(id) when is_binary(id), do: adapter().refund_payment_intent(id)
+  def refund_payment(attrs) when is_map(attrs), do: adapter().refund_payment(attrs)
 
   def create_checkout_session(attrs) when is_map(attrs),
     do: adapter().create_checkout_session(attrs)
@@ -42,6 +44,9 @@ defmodule Mithril.Stripe.Disabled do
 
   @impl true
   def refund_payment_intent(_id), do: {:error, :payment_not_configured}
+
+  @impl true
+  def refund_payment(_attrs), do: {:error, :payment_not_configured}
 
   @impl true
   def create_checkout_session(_attrs), do: {:error, :payment_not_configured}
@@ -86,7 +91,38 @@ defmodule Mithril.Stripe.Test do
   def cancel_payment_intent(_id), do: :ok
 
   @impl true
-  def refund_payment_intent(_id), do: :ok
+  def refund_payment_intent(payment_intent_id) do
+    case refund_payment(%{
+           payment_intent_id: payment_intent_id,
+           idempotency_key: "stale-intent-refund-#{payment_intent_id}"
+         }) do
+      {:ok, _} -> :ok
+      other -> other
+    end
+  end
+
+  @impl true
+  def refund_payment(attrs) do
+    case Application.get_env(:mithril, :stripe_test_refund_result, :ok) do
+      :ok ->
+        status = Application.get_env(:mithril, :stripe_test_refund_status, "succeeded")
+
+        record = %{
+          id: "re_#{attrs.idempotency_key}",
+          amount: attrs[:amount_minor],
+          status: status,
+          payment_intent: attrs.payment_intent_id,
+          idempotency_key: attrs.idempotency_key
+        }
+
+        refunds = Application.get_env(:mithril, :stripe_test_refunds, [])
+        Application.put_env(:mithril, :stripe_test_refunds, [record | refunds])
+        {:ok, record}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
 
   @impl true
   def create_checkout_session(attrs) do
@@ -234,20 +270,40 @@ defmodule Mithril.Stripe.HTTP do
 
   @impl true
   def refund_payment_intent(payment_intent_id) do
+    case refund_payment(%{
+           payment_intent_id: payment_intent_id,
+           idempotency_key: "stale-intent-refund-#{payment_intent_id}"
+         }) do
+      {:ok, _} -> :ok
+      other -> other
+    end
+  end
+
+  @impl true
+  def refund_payment(attrs) do
     with {:ok, secret} <- secret_key() do
-      body = URI.encode_query(%{"payment_intent" => payment_intent_id})
+      form =
+        %{"payment_intent" => attrs.payment_intent_id}
+        |> maybe_put_amount(attrs[:amount_minor])
+        |> Map.put("metadata", %{
+          "booking_refund_id" => attrs.idempotency_key,
+          "source" => "booking_cancellation"
+        })
 
       case Req.post("#{@api_url}/refunds",
              auth: {:bearer, secret},
-             body: body,
-             headers: [
-               {"content-type", "application/x-www-form-urlencoded"},
-               {"idempotency-key", "stale-intent-refund-#{payment_intent_id}"}
-             ],
+             body: encode_form(form),
+             headers: form_headers(attrs[:idempotency_key]),
              receive_timeout: 15_000
            ) do
-        {:ok, %{status: status}} when status in 200..299 ->
-          :ok
+        {:ok, %{status: status, body: body}} when status in 200..299 and is_map(body) ->
+          {:ok,
+           %{
+             id: body["id"],
+             amount: body["amount"],
+             status: body["status"],
+             payment_intent: attrs.payment_intent_id
+           }}
 
         {:ok, %{status: status, body: body}} ->
           {:error, {:provider, status, stripe_message(body)}}
@@ -305,6 +361,12 @@ defmodule Mithril.Stripe.HTTP do
   def configured? do
     match?({:ok, _}, secret_key())
   end
+
+  defp maybe_put_amount(form, amount) when is_integer(amount) and amount > 0 do
+    Map.put(form, "amount", amount)
+  end
+
+  defp maybe_put_amount(form, _), do: form
 
   defp checkout_form(attrs) do
     form = %{
