@@ -79,17 +79,9 @@ defmodule Mithril.Auth do
 
   def oauth(provider, token, opts \\ [])
 
-  def oauth(provider, token, _opts)
-      when provider in ["google", "facebook"] and is_binary(token) do
-    with {:ok, identity} <- verify_oauth(provider, token),
-         {:ok, account} <- find_or_create_oauth_account(identity),
-         {:ok, tokens} <- issue_session(account) do
-      {:ok, tokens}
-    end
-  end
-
-  def oauth("apple", token, opts) when is_binary(token) and is_list(opts) do
-    with {:ok, identity} <- OAuth.verify_apple(token, opts),
+  def oauth(provider, token, opts)
+      when provider in ["google", "facebook", "apple"] and is_binary(token) and is_list(opts) do
+    with {:ok, identity} <- verify_oauth(provider, token, opts),
          {:ok, account} <- find_or_create_oauth_account(identity),
          {:ok, tokens} <- issue_session(account) do
       {:ok, tokens}
@@ -1165,9 +1157,9 @@ defmodule Mithril.Auth do
     end
   end
 
-  defp verify_oauth("google", token), do: OAuth.verify_google(token)
-  defp verify_oauth("facebook", token), do: OAuth.verify_facebook(token)
-  defp verify_oauth(_, _), do: {:error, :invalid_provider}
+  defp verify_oauth("google", token, _opts), do: OAuth.verify_google(token)
+  defp verify_oauth("facebook", token, _opts), do: OAuth.verify_facebook(token)
+  defp verify_oauth("apple", token, opts), do: OAuth.verify_apple(token, opts)
 
   defp find_or_create_oauth_account(identity) do
     lock_keys =

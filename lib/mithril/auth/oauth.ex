@@ -26,7 +26,7 @@ defmodule Mithril.Auth.OAuth do
          %{
            provider: "google",
            subject: sub,
-           email: verified_google_email(body),
+           email: verified_email(body),
            name: optional_string(body["name"]),
            given_name: optional_string(body["given_name"]),
            family_name: optional_string(body["family_name"]),
@@ -94,7 +94,7 @@ defmodule Mithril.Auth.OAuth do
          %{
            provider: "apple",
            subject: subject,
-           email: verified_apple_email(claims)
+           email: verified_email(claims)
          }}
       else
         {:error, :oauth_not_configured} -> {:error, :oauth_not_configured}
@@ -188,7 +188,7 @@ defmodule Mithril.Auth.OAuth do
 
   # The mobile client hashes the raw nonce before signInAsync. Apple stores that
   # hash in the identity token, and the login request sends the raw nonce back.
-  # A missing or different nonce is a replay, so it cannot open a session.
+  # Require the provided nonce to match the signed claim.
   defp assert_apple_nonce(claim, raw_nonce) when is_binary(claim) and is_binary(raw_nonce) do
     raw_nonce = String.trim(raw_nonce)
     claim = claim |> String.trim() |> String.downcase()
@@ -278,15 +278,9 @@ defmodule Mithril.Auth.OAuth do
     end
   end
 
-  defp verified_google_email(body) do
+  defp verified_email(body) do
     if verified_claim?(body["email_verified"]) do
       optional_email(body["email"])
-    end
-  end
-
-  defp verified_apple_email(claims) do
-    if verified_claim?(claims["email_verified"]) do
-      optional_email(claims["email"])
     end
   end
 
