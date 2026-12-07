@@ -326,60 +326,97 @@ defmodule Mithril.Messenger.Inbox do
 
     if is_binary(token) and token != "" and is_binary(page_id) and page_id != "" do
       version = config(:messenger_api_version) || "v22.0"
+      graph = "https://graph.facebook.com/#{version}"
+      fields = "id,message,from,created_time,attachments"
+      params = [
+        platform: "messenger",
+        limit: 25,
+        fields: "id,participants,messages.limit(25){#{fields}}"
+      ]
 
-      case request(
-             :get,
-             "https://graph.facebook.com/#{version}/#{page_id}/conversations",
-             auth: {:bearer, token},
-             params: [
-               platform: "messenger",
-               limit: 25,
-               fields:
-                 "participants,updated_time,messages.limit(25){id,message,from,created_time}"
-             ]
-           ) do
-        {:ok, %{status: 200, body: %{"data" => conversations}}} when is_list(conversations) ->
-          Enum.each(conversations, &import_conversation(&1, page_id))
-
-        _ ->
-          :ok
-      end
+      fetch_page(graph, "#{page_id}/conversations", token, params)
+      |> import_pages(graph, "#{page_id}/conversations", token, params, 200, fn conversation ->
+        import_conversation(conversation, graph, token, page_id, fields)
+      end)
     end
-  rescue
-    _ -> :ok
   end
 
-  defp import_conversation(conversation, page_id) do
+  defp import_conversation(%{"id" => id} = conversation, graph, token, page_id, fields)
+       when is_binary(id) do
     participants = conversation["participants"]["data"] || []
 
     customer =
-      Enum.find(participants, fn person -> is_map(person) and person["id"] != page_id end)
+      Enum.find(participants, fn
+        %{"id" => person_id} when is_binary(person_id) -> person_id != page_id
+        _ -> false
+      end)
 
-    if is_map(customer) and is_binary(customer["id"]) do
-      import_customer_messages(conversation, page_id, customer)
+    if customer do
+      params = [limit: 25, fields: fields]
+
+      import = fn message -> import_message(message, page_id, customer) end
+      import_pages(conversation["messages"], graph, "#{id}/messages", token, params, 500, import)
     end
   end
 
-  defp import_customer_messages(conversation, page_id, customer) do
-    name = customer["name"]
+  defp import_conversation(_, _, _, _, _), do: :ok
 
-    for message <- conversation["messages"]["data"] || [] do
-      from_id = get_in(message, ["from", "id"])
+  defp import_message(%{"id" => id, "from" => %{"id" => from}} = message, page_id, customer)
+       when is_binary(id) and id != "" do
+    if from in [page_id, customer["id"]] do
+      time = history_time(message["created_time"])
       text = message["message"]
+      body = if is_binary(text), do: String.trim(text), else: ""
 
-      if is_binary(customer["id"]) and is_binary(text) and String.trim(text) != "" do
-        _ =
-          insert_message(%{
-            direction: if(from_id == page_id, do: "outbound", else: "inbound"),
-            psid: customer["id"],
-            body: String.trim(text),
-            external_id: message["id"],
-            page_id: page_id,
-            sender_name: if(from_id == page_id, do: nil, else: name),
-            created_at: history_time(message["created_time"]),
-            event_at: history_time(message["created_time"])
-          })
-      end
+      insert_message(%{
+        direction: if(from == page_id, do: "outbound", else: "inbound"),
+        psid: customer["id"],
+        body: if(body == "", do: "Attachment", else: body),
+        external_id: id,
+        page_id: page_id,
+        sender_name: customer["name"],
+        created_at: time,
+        event_at: time
+      })
+    end
+  end
+
+  defp import_message(_, _, _), do: :ok
+
+  defp import_pages(page, graph, path, token, params, remaining, import) do
+    import_pages(page, graph, path, token, params, remaining, import, MapSet.new())
+  end
+
+  defp import_pages(
+         %{"data" => [_ | _] = records} = page,
+         graph,
+         path,
+         token,
+         params,
+         remaining,
+         import,
+         seen
+       ) do
+    batch = Enum.take(records, remaining)
+    Enum.each(batch, import)
+    left = remaining - length(batch)
+    cursor = get_in(page, ["paging", "cursors", "after"])
+
+    if left > 0 and is_binary(get_in(page, ["paging", "next"])) and
+         is_binary(cursor) and cursor != "" and not MapSet.member?(seen, cursor) do
+      next = fetch_page(graph, path, token, Keyword.put(params, :after, cursor))
+      import_pages(next, graph, path, token, params, left, import, MapSet.put(seen, cursor))
+    else
+      :ok
+    end
+  end
+
+  defp import_pages(_, _, _, _, _, _, _, _), do: :ok
+
+  defp fetch_page(graph, path, token, params) do
+    case request(:get, "#{graph}/#{path}", auth: {:bearer, token}, params: params) do
+      {:ok, %{status: 200, body: body}} -> body
+      _ -> nil
     end
   end
 
