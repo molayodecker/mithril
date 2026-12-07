@@ -8,7 +8,7 @@ defmodule Mithril.Messenger.Inbox do
 
   require Logger
 
-  alias Mithril.Auth
+  alias Mithril.DirectAdminWhatsApp
   alias Mithril.Repo
 
   @window_seconds 24 * 60 * 60
@@ -26,8 +26,7 @@ defmodule Mithril.Messenger.Inbox do
         byte_size(digest) == byte_size(expected) and Plug.Crypto.secure_compare(digest, expected)
 
       _ ->
-        Logger.warning("Messenger webhook accepted without an app secret")
-        true
+        false
     end
   rescue
     _ -> false
@@ -53,7 +52,7 @@ defmodule Mithril.Messenger.Inbox do
   end
 
   def list_threads(user_id) when is_binary(user_id) do
-    with :ok <- require_admin(user_id),
+    with :ok <- DirectAdminWhatsApp.require_admin(user_id),
          :ok <- ensure_schema() do
       case Repo.query("""
            SELECT jsonb_build_object(
@@ -82,7 +81,7 @@ defmodule Mithril.Messenger.Inbox do
   end
 
   def list_messages(user_id, psid) when is_binary(user_id) and is_binary(psid) do
-    with :ok <- require_admin(user_id),
+    with :ok <- DirectAdminWhatsApp.require_admin(user_id),
          :ok <- ensure_schema(),
          {:ok, psid} <- required_psid(psid) do
       case Repo.query(
@@ -97,12 +96,12 @@ defmodule Mithril.Messenger.Inbox do
              )
              FROM public.messenger_inbox_messages m
              WHERE m.psid = $1
-             ORDER BY m.created_at ASC
+             ORDER BY m.created_at DESC, m.id DESC
              LIMIT 500
              """,
              [psid]
            ) do
-        {:ok, result} -> {:ok, Enum.map(result.rows, &hd/1)}
+        {:ok, result} -> {:ok, Enum.reverse(Enum.map(result.rows, &hd/1))}
         {:error, error} -> database_error(error)
       end
     else
@@ -111,18 +110,19 @@ defmodule Mithril.Messenger.Inbox do
   end
 
   def send_message(user_id, params) when is_binary(user_id) and is_map(params) do
-    with :ok <- require_admin(user_id),
+    with :ok <- DirectAdminWhatsApp.require_admin(user_id),
          :ok <- ensure_schema(),
          {:ok, psid} <- required_psid(params["psid"] || params[:psid]),
          {:ok, body} <- required_body(params["body"] || params[:body]),
          :ok <- window_open?(psid),
-         :ok <- deliver(psid, body),
+         {:ok, message_id} <- deliver(psid, body),
          :ok <-
            insert_message(%{
              direction: "outbound",
              psid: psid,
              body: body,
-             external_id: nil,
+             external_id: message_id,
+             event_at: nil,
              page_id: config(:messenger_page_id),
              sender_name: latest_name(psid)
            }) do
@@ -147,7 +147,7 @@ defmodule Mithril.Messenger.Inbox do
   defp record(event) do
     page_id = event["page_id"]
 
-    if page_allowed?(page_id) do
+    if page_allowed?(page_id) and customer_event?(event) do
       {psid, direction} = parties(event)
 
       if is_binary(psid) and psid != "" do
@@ -156,6 +156,7 @@ defmodule Mithril.Messenger.Inbox do
           psid: psid,
           body: event_body(event),
           external_id: external_id(event),
+          event_at: event_time(event["timestamp"]),
           page_id: page_id,
           sender_name: if(direction == "inbound", do: profile_name(psid), else: latest_name(psid))
         })
@@ -166,6 +167,19 @@ defmodule Mithril.Messenger.Inbox do
       :ok
     end
   end
+
+  defp customer_event?(event) do
+    Enum.any?(["message", "postback", "referral"], &is_map(event[&1]))
+  end
+
+  defp event_time(timestamp) when is_integer(timestamp) do
+    case DateTime.from_unix(timestamp, :millisecond) do
+      {:ok, time} -> time
+      {:error, _} -> nil
+    end
+  end
+
+  defp event_time(_), do: nil
 
   defp parties(event) do
     message = event["message"] || %{}
@@ -209,22 +223,18 @@ defmodule Mithril.Messenger.Inbox do
   defp window_open?(psid) do
     case Repo.query(
            """
-           SELECT EXTRACT(EPOCH FROM (now() - created_at))
-           FROM public.messenger_inbox_messages
-           WHERE psid = $1 AND direction = 'inbound'
-           ORDER BY created_at DESC
-           LIMIT 1
+           SELECT EXISTS (
+             SELECT 1
+             FROM public.messenger_inbox_messages
+             WHERE psid = $1 AND direction = 'inbound'
+               AND event_at BETWEEN statement_timestamp() - $2::integer * interval '1 second'
+                            AND statement_timestamp()
+           )
            """,
-           [psid]
+           [psid, @window_seconds]
          ) do
-      {:ok, %{rows: [[seconds]]}} ->
-        if age_seconds(seconds) <= @window_seconds, do: :ok, else: {:error, :messenger_window_closed}
-
-      {:ok, %{rows: []}} ->
-        {:error, :messenger_window_closed}
-
-      {:ok, _} ->
-        {:error, :messenger_window_closed}
+      {:ok, %{rows: [[true]]}} -> :ok
+      {:ok, _} -> {:error, :messenger_window_closed}
       {:error, error} -> database_error(error)
     end
   end
@@ -248,8 +258,9 @@ defmodule Mithril.Messenger.Inbox do
         )
 
       case result do
-        {:ok, %{status: status}} when status in 200..299 ->
-          :ok
+        {:ok, %{status: status, body: %{"message_id" => id}}}
+        when status in 200..299 and is_binary(id) and id != "" ->
+          {:ok, id}
 
         {:ok, response} ->
           Logger.error("Messenger send rejected: #{inspect(response.body)}")
@@ -298,8 +309,8 @@ defmodule Mithril.Messenger.Inbox do
     case Repo.query(
            """
            INSERT INTO public.messenger_inbox_messages
-             (direction, psid, body, external_id, page_id, sender_name, created_at)
-           VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp())
+             (direction, psid, body, external_id, page_id, sender_name, created_at, event_at)
+           VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp(), $7)
            ON CONFLICT (external_id) WHERE external_id IS NOT NULL DO NOTHING
            """,
            [
@@ -308,7 +319,8 @@ defmodule Mithril.Messenger.Inbox do
              message.body,
              message.external_id,
              message.page_id,
-             message.sender_name
+             message.sender_name,
+             message.event_at
            ]
          ) do
       {:ok, _} -> :ok
@@ -342,6 +354,11 @@ defmodule Mithril.Messenger.Inbox do
              """),
            :ok <-
              query_ok("""
+             ALTER TABLE public.messenger_inbox_messages
+             ADD COLUMN IF NOT EXISTS event_at timestamptz
+             """),
+           :ok <-
+             query_ok("""
              CREATE UNIQUE INDEX IF NOT EXISTS messenger_inbox_messages_external_id_idx
              ON public.messenger_inbox_messages (external_id)
              WHERE external_id IS NOT NULL
@@ -358,19 +375,6 @@ defmodule Mithril.Messenger.Inbox do
       {:error, error} -> database_error(error)
     end
   end
-
-  defp require_admin(user_id) do
-    if Auth.staff_uuid?(user_id), do: :ok, else: {:error, :forbidden}
-  end
-
-  defp age_seconds(seconds) when is_integer(seconds), do: seconds
-  defp age_seconds(seconds) when is_float(seconds), do: seconds
-
-  defp age_seconds(%Decimal{} = seconds) do
-    seconds |> Decimal.to_float()
-  end
-
-  defp age_seconds(_), do: @window_seconds + 1
 
   defp required_psid(value) when is_binary(value) do
     psid = String.trim(value)

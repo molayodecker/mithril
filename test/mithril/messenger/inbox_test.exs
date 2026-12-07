@@ -125,7 +125,7 @@ defmodule Mithril.Messenger.InboxTest do
   test "sends a reply inside the 24-hour window" do
     Application.put_env(:mithril, :messenger_request, fn
       :get, _url, _opts -> {:ok, %{status: 200, body: %{"name" => "Ama Mensah"}}}
-      :post, url, opts -> {:ok, %{status: 200, body: %{"url" => url, "json" => opts[:json]}}}
+      :post, _url, _opts -> {:ok, %{status: 200, body: %{"message_id" => "reply-2"}}}
     end)
 
     assert :ok =
@@ -137,6 +137,7 @@ defmodule Mithril.Messenger.InboxTest do
                      "messaging" => [
                        %{
                          "sender" => %{"id" => "psid-2"},
+                         "timestamp" => System.system_time(:millisecond),
                          "message" => %{"mid" => "m-2", "text" => "Hello"}
                        }
                      ]
@@ -150,34 +151,78 @@ defmodule Mithril.Messenger.InboxTest do
     assert {:ok, %{"ok" => true}} =
              Inbox.send_message(admin_id, %{"psid" => "psid-2", "body" => "Friday works."})
 
-    assert {:ok, messages} = Inbox.list_messages(admin_id, "psid-2")
+    assert :ok =
+             ingest_event(%{
+               "recipient" => %{"id" => "psid-2"},
+               "message" => %{"mid" => "reply-2", "text" => "Friday works.", "is_echo" => true}
+             })
+
+    assert {:ok, [_, _] = messages} = Inbox.list_messages(admin_id, "psid-2")
     assert List.last(messages)["direction"] == "outbound"
     assert List.last(messages)["body"] == "Friday works."
   end
 
-  test "rejects a reply after the customer window closes" do
-    Repo.query!("""
-    CREATE TABLE IF NOT EXISTS public.messenger_inbox_messages (
-      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-      direction text NOT NULL,
-      psid text NOT NULL,
-      body text NOT NULL,
-      external_id text,
-      page_id text,
-      sender_name text,
-      created_at timestamptz NOT NULL DEFAULT now()
-    )
-    """)
+  test "a delayed webhook does not reopen a closed reply window" do
+    Application.put_env(:mithril, :messenger_request, fn :get, _url, _opts ->
+      {:ok, %{status: 200, body: %{}}}
+    end)
+
+    assert :ok =
+             ingest_event(%{
+               "sender" => %{"id" => "psid-old"},
+               "timestamp" => System.system_time(:millisecond) - 25 * 60 * 60 * 1000,
+               "message" => %{"mid" => "old-message", "text" => "Hello"}
+             })
+
+    assert {:error, :messenger_window_closed} =
+             Inbox.send_message(insert_admin!(), %{"psid" => "psid-old", "body" => "Still there?"})
+  end
+
+  test "signature verification fails closed without an app secret" do
+    for key <- [:messenger_app_secret, :facebook_app_secret] do
+      previous = Application.fetch_env(:mithril, key)
+      Application.delete_env(:mithril, key)
+
+      on_exit(fn ->
+        case previous do
+          {:ok, value} -> Application.put_env(:mithril, key, value)
+          :error -> Application.delete_env(:mithril, key)
+        end
+      end)
+    end
+
+    refute Inbox.valid_signature?("{}", "sha256=invalid")
+  end
+
+  test "a long thread returns the newest 500 messages in chronological order" do
+    admin_id = insert_admin!()
+    assert {:ok, []} = Inbox.list_messages(admin_id, "long-thread")
 
     Repo.query!("""
     INSERT INTO public.messenger_inbox_messages (direction, psid, body, created_at)
-    VALUES ('inbound', 'psid-old', 'Hello', now() - interval '25 hours')
+    SELECT 'inbound', 'long-thread', n::text, now() + n * interval '1 second'
+    FROM generate_series(1, 501) AS n
     """)
 
-    admin_id = insert_admin!()
+    assert {:ok, messages} = Inbox.list_messages(admin_id, "long-thread")
+    assert Enum.map(messages, & &1["body"]) == Enum.map(2..501, &Integer.to_string/1)
+  end
 
-    assert {:error, :messenger_window_closed} =
-             Inbox.send_message(admin_id, %{"psid" => "psid-old", "body" => "Still there?"})
+  test "Messenger routes use the customer messaging desk grant" do
+    alias MithrilWeb.Plugs.DirectOpsAuthorization
+
+    assert DirectOpsAuthorization.permissions_for(["messenger", "threads"], "GET") ==
+             ["whatsapp_inbox"]
+
+    assert DirectOpsAuthorization.permissions_for(["messenger", "messages"], "GET") ==
+             ["whatsapp_inbox"]
+
+    assert DirectOpsAuthorization.permissions_for(["messenger", "send"], "POST") ==
+             ["whatsapp_inbox"]
+  end
+
+  defp ingest_event(event) do
+    Inbox.ingest(Jason.encode!(%{"entry" => [%{"id" => "page-1", "messaging" => [event]}]}))
   end
 
   defp insert_admin! do

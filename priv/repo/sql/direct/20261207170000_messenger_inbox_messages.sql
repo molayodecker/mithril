@@ -12,3 +12,6 @@ CREATE TABLE IF NOT EXISTS public.messenger_inbox_messages (
 CREATE UNIQUE INDEX IF NOT EXISTS messenger_inbox_messages_external_id_idx
   ON public.messenger_inbox_messages (external_id)
   WHERE external_id IS NOT NULL;
+
+ALTER TABLE public.messenger_inbox_messages
+  ADD COLUMN IF NOT EXISTS event_at timestamptz;
