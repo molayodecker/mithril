@@ -328,6 +328,7 @@ defmodule Mithril.Messenger.Inbox do
       version = config(:messenger_api_version) || "v22.0"
       graph = "https://graph.facebook.com/#{version}"
       fields = "id,message,from,created_time,attachments"
+
       params = [
         platform: "messenger",
         limit: 25,
