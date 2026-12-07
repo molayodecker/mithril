@@ -13,7 +13,7 @@ defmodule Mithril.OpsPermissions do
     %{id: "dispatch", label: "Concierge & dispatch"},
     %{id: "dispatch_map", label: "Dispatch map"},
     %{id: "live", label: "Live jobs"},
-    %{id: "whatsapp_inbox", label: "Customer messages: WhatsApp, SMS, and email (send)"},
+    %{id: "whatsapp_inbox", label: "Customer messages: WhatsApp, Messenger, SMS, and email"},
     %{id: "notifications", label: "Notifications"},
     %{id: "placements", label: "Placements"},
     %{id: "cleaners_roster", label: "Cleaners (roster & profiles)"},
