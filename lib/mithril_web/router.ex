@@ -87,6 +87,8 @@ defmodule MithrilWeb.Router do
 
     get "/webhooks/meta/messenger", MessengerWebhookController, :verify
     post "/webhooks/meta/messenger", MessengerWebhookController, :receive
+    get "/webhooks/meta/whatsapp", WhatsAppCoexistenceController, :verify
+    post "/webhooks/meta/whatsapp", WhatsAppCoexistenceController, :receive
 
     post "/webhooks/twilio/payment-status/:token", DirectPaymentStatusController, :update
     post "/voice/booking-call", VoiceBookingCallWebhookController, :inbound
@@ -299,6 +301,8 @@ defmodule MithrilWeb.Router do
     get "/admin/messenger/messages", DirectAdminMessengerController, :messages
     post "/admin/messenger/send", DirectAdminMessengerController, :send
     get "/admin/whatsapp/threads", DirectAdminWhatsAppController, :index
+    get "/admin/whatsapp/lines", DirectAdminWhatsAppController, :lines
+    post "/admin/whatsapp/coexistence/sync", DirectAdminWhatsAppController, :coexistence_sync
     get "/admin/whatsapp/messages", DirectAdminWhatsAppController, :messages
     post "/admin/whatsapp/send", DirectAdminWhatsAppController, :send
     post "/admin/whatsapp/sms", DirectAdminWhatsAppController, :sms

@@ -225,6 +225,38 @@ defmodule Mithril.DirectAdminOpsDesksTest do
     assert message["direction"] == "inbound"
   end
 
+  test "scopes WhatsApp threads and messages to the selected sender line" do
+    admin_id = insert_admin!()
+    guest_id = insert_user!("guest-line@example.com", "+233500000031", "Ama Guest")
+    uid = Ecto.UUID.dump!(guest_id)
+
+    Repo.query!(
+      """
+      INSERT INTO public.whatsapp_inbox_messages
+        (direction, phone_e164, body, user_id, business_phone_e164)
+      VALUES
+        ('inbound', '+233500000031', 'On the first line', $1, '+233246326939'),
+        ('outbound', '+233500000031', 'On the second line', $1, '+233559100642')
+      """,
+      [uid]
+    )
+
+    assert {:ok, [thread]} = DirectAdminWhatsApp.list_threads(admin_id, "+233246326939")
+    assert thread["phoneE164"] == "+233500000031"
+    assert thread["preview"] == "On the first line"
+
+    assert {:ok, []} = DirectAdminWhatsApp.list_threads(admin_id, "+233200000000")
+
+    assert {:ok, [message]} =
+             DirectAdminWhatsApp.list_messages(admin_id, "+233500000031", "+233559100642")
+
+    assert message["body"] == "On the second line"
+    assert message["businessPhoneE164"] == "+233559100642"
+
+    assert {:ok, messages} = DirectAdminWhatsApp.list_messages(admin_id, "+233500000031")
+    assert length(messages) == 2
+  end
+
   test "records replies sent to the admin WhatsApp line" do
     previous_admin_from = Application.get_env(:mithril, :twilio_whatsapp_admin_from)
     Application.put_env(:mithril, :twilio_whatsapp_admin_from, "+233559100642")

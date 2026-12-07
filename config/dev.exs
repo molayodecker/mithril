@@ -21,14 +21,9 @@ config :mithril, MithrilWeb.Endpoint,
 config :phoenix, :stacktrace_depth, 20
 config :phoenix, :plug_init_mode, :runtime
 
-# Local Wallet signing files live in gitignored .env. Mithril does not load
-# that file on its own, and these paths must not be committed.
-wallet_keys = [
-  "APPLE_PASS_CERTIFICATE_PATH",
-  "APPLE_PASS_KEY_PATH",
-  "APPLE_WWDR_CERTIFICATE_PATH"
-]
-
+# Local secrets live in gitignored .env. Dev loads each variable when the
+# process does not already have it, so `mix phx.server` picks up Twilio and
+# the other local credentials. Do not commit that file.
 env_file = Path.expand("../.env", __DIR__)
 
 if File.exists?(env_file) do
@@ -42,7 +37,7 @@ if File.exists?(env_file) do
         [key, value] ->
           key = String.trim(key)
 
-          if key in wallet_keys and System.get_env(key) in [nil, ""] do
+          if key != "" and System.get_env(key) in [nil, ""] do
             value =
               value
               |> String.trim()

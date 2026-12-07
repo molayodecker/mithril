@@ -14,6 +14,7 @@ defmodule MithrilWeb.DirectAdminWhatsAppController do
   alias MithrilWeb.Schemas.DirectAdminWhatsApp.{
     CustomerRequest,
     CustomerResponse,
+    LineListResponse,
     MessageListResponse,
     MutationResponse,
     SendRequest,
@@ -27,13 +28,47 @@ defmodule MithrilWeb.DirectAdminWhatsAppController do
   operation(:index,
     operation_id: "direct.listAdminWhatsAppThreads",
     summary: "List WhatsApp inbox threads",
+    parameters: [
+      business: [
+        in: :query,
+        schema: %Schema{type: :string},
+        required: false,
+        description: "Limit threads to this WhatsApp sender number in E.164"
+      ]
+    ],
     responses: [ok: {"Threads", "application/json", ThreadListResponse}]
   )
 
-  def index(conn, _params) do
-    respond(conn, DirectAdminWhatsApp.list_threads(user_id(conn)), fn threads ->
-      %{threads: threads}
+  def index(conn, params) do
+    respond(
+      conn,
+      DirectAdminWhatsApp.list_threads(user_id(conn), params["business"]),
+      fn threads ->
+        %{threads: threads}
+      end
+    )
+  end
+
+  operation(:lines,
+    operation_id: "direct.listAdminWhatsAppLines",
+    summary: "List WhatsApp sender lines, including a coexistence phone",
+    responses: [ok: {"Lines", "application/json", LineListResponse}]
+  )
+
+  def lines(conn, _params) do
+    respond(conn, DirectAdminWhatsApp.list_lines(user_id(conn)), fn lines ->
+      %{lines: lines}
     end)
+  end
+
+  operation(:coexistence_sync,
+    operation_id: "direct.syncAdminWhatsAppCoexistence",
+    summary: "Sync WhatsApp Business app contacts and chat history",
+    responses: [ok: {"Sync started", "application/json", MutationResponse}]
+  )
+
+  def coexistence_sync(conn, _params) do
+    respond(conn, DirectAdminWhatsApp.synchronize_coexistence(user_id(conn)))
   end
 
   operation(:messages,
@@ -45,6 +80,12 @@ defmodule MithrilWeb.DirectAdminWhatsAppController do
         schema: %Schema{type: :string},
         required: true,
         description: "Customer phone in E.164"
+      ],
+      business: [
+        in: :query,
+        schema: %Schema{type: :string},
+        required: false,
+        description: "Limit messages to this WhatsApp sender number in E.164"
       ]
     ],
     responses: [ok: {"Messages", "application/json", MessageListResponse}]
@@ -53,7 +94,7 @@ defmodule MithrilWeb.DirectAdminWhatsAppController do
   def messages(conn, params) do
     respond(
       conn,
-      DirectAdminWhatsApp.list_messages(user_id(conn), params["phone"]),
+      DirectAdminWhatsApp.list_messages(user_id(conn), params["phone"], params["business"]),
       fn messages ->
         %{messages: messages}
       end
@@ -165,6 +206,9 @@ defmodule MithrilWeb.DirectAdminWhatsAppController do
   defp error_response(:invalid_request), do: {422, "invalid_request"}
   defp error_response(:invalid_phone), do: {422, "invalid_phone"}
   defp error_response(:twilio_not_configured), do: {503, "twilio_not_configured"}
+  defp error_response(:cloud_api_not_configured), do: {503, "cloud_api_not_configured"}
+  defp error_response(:cloud_api_rejected), do: {502, "cloud_api_rejected"}
+  defp error_response(:session_window_closed), do: {422, "session_window_closed"}
   defp error_response(:sms_not_configured), do: {503, "sms_not_configured"}
   defp error_response(:sms_delivery_failed), do: {502, "sms_delivery_failed"}
   defp error_response(:database_unavailable), do: {503, "database_unavailable"}

@@ -15,12 +15,12 @@ defmodule Mithril.WhatsApp.RecruitmentTest do
     :ok
   end
 
-  test "APPLY starts the email step" do
+  test "APPLY starts with the worker's first name" do
     {:ok, xml} = Recruitment.handle_webhook(signed_params("APPLY"), sign(signed_params("APPLY")))
 
-    assert xml =~ "What is your email address?"
+    assert xml =~ "What is your first name?"
     assert {:ok, lead} = Leads.get_or_create("+233555000111")
-    assert lead.current_step == "personal_email"
+    assert lead.current_step == "personal_first_name"
   end
 
   test "ignores the customer-support WhatsApp line" do
@@ -32,6 +32,31 @@ defmodule Mithril.WhatsApp.RecruitmentTest do
 
     assert xml =~ "customer support"
     refute xml =~ "What is your email address?"
+  end
+
+  test "a driver skips the cleaner experience question and is asked for a guarantor" do
+    phone = "+233555000222"
+
+    say = fn body ->
+      params = signed_params(body) |> Map.put("From", "whatsapp:#{phone}")
+      Recruitment.handle_webhook(params, sign(params))
+    end
+
+    assert {:ok, _} = say.("APPLY")
+    assert {:ok, _} = say.("Ama")
+    assert {:ok, _} = say.("Owusu")
+    assert {:ok, email} = say.("SKIP")
+    assert email =~ "home address"
+    assert {:ok, _} = say.("East Legon, near American House")
+    assert {:ok, _} = say.("1")
+    assert {:ok, _} = say.("SKIP")
+    assert {:ok, role} = say.("4")
+
+    assert role =~ "Guarantor 1"
+    refute role =~ "worked as a cleaner"
+    assert {:ok, lead} = Leads.get_or_create(phone)
+    assert lead.current_step == "ref1_name"
+    assert get_in(lead.payload, ["services", "workerRoles"]) == ["driver"]
   end
 
   test "CHEF points to the separate chef WhatsApp bot" do
@@ -71,7 +96,7 @@ defmodule Mithril.WhatsApp.RecruitmentTest do
     params = signed_params("CONTINUE")
     {:ok, xml} = Recruitment.handle_webhook(params, sign(params))
 
-    assert xml =~ "Agree to Terms"
+    assert xml =~ "Agree to the Terms of Service"
     refute xml =~ "Ghana Card"
     assert {:ok, updated} = Leads.get_or_create("+233555000111")
     assert updated.current_step == "terms_agreement"
