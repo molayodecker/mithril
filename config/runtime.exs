@@ -123,6 +123,10 @@ if google_client_ids = System.get_env("GOOGLE_CLIENT_IDS") do
   config :mithril, :google_client_ids, google_client_ids
 end
 
+if apple_client_ids = System.get_env("APPLE_CLIENT_IDS") do
+  config :mithril, :apple_client_ids, apple_client_ids
+end
+
 if facebook_app_id = System.get_env("FACEBOOK_APP_ID") do
   config :mithril, :facebook_app_id, facebook_app_id
 end

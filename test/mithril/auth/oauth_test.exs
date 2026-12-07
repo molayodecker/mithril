@@ -119,6 +119,105 @@ defmodule Mithril.Auth.OAuthTest do
     assert {:error, :invalid_oauth_token} = OAuth.verify_google("")
   end
 
+  test "verifies an Apple identity token audience, nonce, and verified email" do
+    issued = Mithril.Auth.AppleIdentityToken.issue()
+    install_apple_jwks(issued.jwks)
+
+    assert {:ok, identity} = OAuth.verify_apple(issued.token, nonce: issued.raw_nonce)
+    assert identity.provider == "apple"
+    assert identity.subject == "apple-sub-1"
+    assert identity.email == "apple@example.com"
+  end
+
+  test "does not expose an unverified Apple email for account linking" do
+    issued =
+      Mithril.Auth.AppleIdentityToken.issue(
+        claims: %{"email" => "victim@example.com", "email_verified" => false}
+      )
+
+    install_apple_jwks(issued.jwks)
+
+    assert {:ok, identity} = OAuth.verify_apple(issued.token, nonce: issued.raw_nonce)
+    assert identity.subject == "apple-sub-1"
+    assert identity.email == nil
+  end
+
+  test "rejects an Apple token when the nonce does not match" do
+    issued = Mithril.Auth.AppleIdentityToken.issue()
+    install_apple_jwks(issued.jwks)
+
+    assert {:error, :invalid_oauth_token} =
+             OAuth.verify_apple(issued.token, nonce: "different-nonce")
+  end
+
+  test "rejects an Apple token with no nonce" do
+    issued = Mithril.Auth.AppleIdentityToken.issue(drop: ["nonce"])
+    install_apple_jwks(issued.jwks)
+
+    assert {:error, :invalid_oauth_token} =
+             OAuth.verify_apple(issued.token, nonce: issued.raw_nonce)
+  end
+
+  test "rejects an Apple token for a different audience" do
+    issued = Mithril.Auth.AppleIdentityToken.issue(claims: %{"aud" => "com.example.other"})
+    install_apple_jwks(issued.jwks)
+
+    assert {:error, :invalid_oauth_token} =
+             OAuth.verify_apple(issued.token, nonce: issued.raw_nonce)
+  end
+
+  test "rejects an expired Apple token" do
+    issued =
+      Mithril.Auth.AppleIdentityToken.issue(claims: %{"exp" => System.system_time(:second) - 120})
+
+    install_apple_jwks(issued.jwks)
+
+    assert {:error, :invalid_oauth_token} =
+             OAuth.verify_apple(issued.token, nonce: issued.raw_nonce)
+  end
+
+  test "rejects an Apple token signed by a different key" do
+    issued = Mithril.Auth.AppleIdentityToken.issue()
+    other = Mithril.Auth.AppleIdentityToken.issue()
+    install_apple_jwks(other.jwks)
+
+    assert {:error, :invalid_oauth_token} =
+             OAuth.verify_apple(issued.token, nonce: issued.raw_nonce)
+  end
+
+  test "Apple sign-in is disabled when no client id is configured" do
+    previous = Application.get_env(:mithril, :apple_client_ids)
+    Application.put_env(:mithril, :apple_client_ids, [])
+
+    on_exit(fn ->
+      if previous do
+        Application.put_env(:mithril, :apple_client_ids, previous)
+      else
+        Application.delete_env(:mithril, :apple_client_ids)
+      end
+    end)
+
+    issued = Mithril.Auth.AppleIdentityToken.issue()
+    refute OAuth.apple_configured?()
+
+    assert {:error, :oauth_not_configured} =
+             OAuth.verify_apple(issued.token, nonce: issued.raw_nonce)
+  end
+
+  test "rejects an empty Apple token" do
+    assert {:error, :invalid_oauth_token} = OAuth.verify_apple("")
+  end
+
+  defp install_apple_jwks(jwks) do
+    Application.put_env(:mithril, :auth_http, fn url ->
+      if String.contains?(url, "appleid.apple.com/auth/keys") do
+        {:ok, %{status: 200, body: jwks}}
+      else
+        {:error, :unexpected_url}
+      end
+    end)
+  end
+
   defp put_google_response(body) do
     Application.put_env(:mithril, :auth_http, fn _url ->
       {:ok, %{status: 200, body: body}}

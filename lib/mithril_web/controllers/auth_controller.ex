@@ -37,7 +37,7 @@ defmodule MithrilWeb.AuthController do
         Map.get(params, "access_token") ||
         Map.get(params, "token")
 
-    respond(conn, Auth.oauth(provider, token))
+    respond(conn, Auth.oauth(provider, token, nonce: string_param(params, "nonce")))
   end
 
   def refresh(conn, params) do
@@ -210,4 +210,11 @@ defmodule MithrilWeb.AuthController do
   defp error_response(:database_unavailable), do: {503, "database_unavailable"}
   defp error_response(reason) when is_atom(reason), do: {422, Atom.to_string(reason)}
   defp error_response(_reason), do: {500, "internal_error"}
+
+  defp string_param(params, key) do
+    case Map.get(params, key) do
+      value when is_binary(value) -> value
+      _other -> nil
+    end
+  end
 end
