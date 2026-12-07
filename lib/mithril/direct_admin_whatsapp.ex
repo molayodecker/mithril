@@ -252,9 +252,9 @@ defmodule Mithril.DirectAdminWhatsApp do
 
   defp deliver_for_session(e164, from, body) do
     if Coexistence.line?(from) do
-      deliver_coexistence_session(e164, body)
+      deliver_coexistence_session(e164, from, body)
     else
-      if SessionFollowUpTemplate.within_window?(last_inbound_at(e164), DateTime.utc_now()) do
+      if SessionFollowUpTemplate.within_window?(last_inbound_at(e164, from), DateTime.utc_now()) do
         with :ok <- deliver_whatsapp(e164, from, body) do
           {:ok, body}
         end
@@ -265,8 +265,8 @@ defmodule Mithril.DirectAdminWhatsApp do
   end
 
   # Cloud API replies follow the 24-hour window. Messages typed on the phone do not.
-  defp deliver_coexistence_session(e164, body) do
-    if SessionFollowUpTemplate.within_window?(last_inbound_at(e164), DateTime.utc_now()) do
+  defp deliver_coexistence_session(e164, from, body) do
+    if SessionFollowUpTemplate.within_window?(last_inbound_at(e164, from), DateTime.utc_now()) do
       with :ok <- Coexistence.send_text(e164, body) do
         {:ok, body}
       end
@@ -291,16 +291,16 @@ defmodule Mithril.DirectAdminWhatsApp do
     end
   end
 
-  defp last_inbound_at(e164) do
+  defp last_inbound_at(e164, from) do
     case Repo.query(
            """
            SELECT created_at
            FROM public.whatsapp_inbox_messages
-           WHERE phone_e164 = $1 AND direction = 'inbound'
+           WHERE phone_e164 = $1 AND direction = 'inbound' AND business_phone_e164 = $2
            ORDER BY created_at DESC
            LIMIT 1
            """,
-           [e164]
+           [e164, digits_only(from)]
          ) do
       {:ok, %{rows: [[%DateTime{} = at]]}} ->
         DateTime.truncate(at, :second)

@@ -285,6 +285,13 @@ defmodule Mithril.WhatsApp.Recruitment.ApplicationForm do
     do: next_skill("chef_association", payload)
 
   def services_for(payload, catalog) do
+    case roles(payload) do
+      [] -> catalog
+      selected_roles -> filter_services(payload, catalog, selected_roles)
+    end
+  end
+
+  defp filter_services(payload, catalog, selected_roles) do
     specs = MapSet.new(get_in(payload, ["services", "specializations"]) || [])
 
     matched =
@@ -300,7 +307,7 @@ defmodule Mithril.WhatsApp.Recruitment.ApplicationForm do
       |> MapSet.new()
 
     fallback =
-      roles(payload)
+      selected_roles
       |> Enum.reject(&(&1 == "cleaner"))
       |> Enum.reject(fn role ->
         specializations_for([role]) |> Enum.any?(&MapSet.member?(covered, &1))
@@ -656,10 +663,18 @@ defmodule Mithril.WhatsApp.Recruitment.ApplicationForm do
     "#{title}\n\n#{question}\n\n1. Yes\n2. No"
   end
 
-  defp services_prompt([], _page),
-    do: "No bookable services were found for the roles you selected. Reply SKIP to continue."
-
   defp services_prompt(catalog, page) do
+    render_services_menu(
+      catalog,
+      page,
+      "Bookable services you offer.\n\nOnly services for the roles you selected are listed. Customers only see you for the ones you check.",
+      "No bookable services were found for the roles you selected. Reply SKIP to continue."
+    )
+  end
+
+  def render_services_menu([], _page, _intro, empty), do: empty
+
+  def render_services_menu(catalog, page, intro, _empty) do
     start = page * 8
     slice = Enum.slice(catalog, start, 8)
 
@@ -675,7 +690,7 @@ defmodule Mithril.WhatsApp.Recruitment.ApplicationForm do
 
     more = if start + 8 < length(catalog), do: "\n\nReply MORE for more services.", else: ""
 
-    "Bookable services you offer.\n\nOnly services for the roles you selected are listed. Customers only see you for the ones you check.\n\n#{lines}#{more}"
+    "#{intro}\n\n#{lines}#{more}"
   end
 
   defp numbered(title, options) do

@@ -1854,25 +1854,13 @@ defmodule Mithril.WhatsApp.Recruitment.Conversation do
   defp intl_lang_prompt,
     do: "International languages?\n1. French\n2. Portuguese\n3. Spanish\n4. None"
 
-  defp services_prompt([], _page),
-    do: "No services found in catalog. Reply SKIP to continue (contact support)."
-
   defp services_prompt(catalog, page) do
-    start = page * 8
-    slice = Enum.slice(catalog, start, 8)
-
-    lines =
-      slice
-      |> Enum.with_index(start + 1)
-      |> Enum.map(fn {item, i} ->
-        name = item[:name] || item["name"]
-        category = item[:category] || item["category"] || "Services"
-        "#{i}. #{name} (#{category})"
-      end)
-      |> Enum.join("\n")
-
-    more = if start + 8 < length(catalog), do: "\n\nReply MORE for more services.", else: ""
-    "Which services can you offer?\n\n#{lines}#{more}"
+    ApplicationForm.render_services_menu(
+      catalog,
+      page,
+      "Which services can you offer?",
+      "No services found in catalog. Reply SKIP to continue (contact support)."
+    )
   end
 
   defp status_message(lead, join_url) do

@@ -59,8 +59,7 @@ defmodule Mithril.WhatsApp.Coexistence do
           false
       end
     else
-      Logger.warning("WhatsApp coexistence webhook accepted without WHATSAPP_CLOUD_APP_SECRET")
-      true
+      false
     end
   end
 

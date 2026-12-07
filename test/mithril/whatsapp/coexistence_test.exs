@@ -68,6 +68,16 @@ defmodule Mithril.WhatsApp.CoexistenceTest do
     refute Coexistence.valid_signature?(nil, body)
   end
 
+  test "webhook signatures fail closed without an app secret" do
+    body = ~s({"object":"whatsapp_business_account"})
+
+    Application.delete_env(:mithril, :whatsapp_cloud_app_secret)
+    refute Coexistence.valid_signature?(nil, body)
+
+    Application.put_env(:mithril, :whatsapp_cloud_app_secret, "")
+    refute Coexistence.valid_signature?("sha256=deadbeef", body)
+  end
+
   test "history, phone echoes, and customer replies become inbox events" do
     events = Coexistence.events(webhook())
 
@@ -115,7 +125,47 @@ defmodule Mithril.WhatsApp.CoexistenceTest do
     assert payload.text.body == "On the way"
   end
 
+  test "a recent inbound message on another line cannot open a Cloud API reply window" do
+    setup_inbox!()
+
+    assert :ok =
+             DirectAdminWhatsApp.record_coexistence_message(%{
+               direction: "inbound",
+               customer: "+233201111111",
+               business: "+233559100642",
+               body: "Hello",
+               external_id: "wamid.other-line",
+               at: DateTime.utc_now()
+             })
+
+    assert {:error, :session_window_closed} =
+             DirectAdminWhatsApp.deliver_as_staff(Ecto.UUID.bingenerate(), %{
+               "phoneE164" => "+233201111111",
+               "businessPhoneE164" => @phone,
+               "body" => "On the way"
+             })
+  end
+
   test "stored history is not inserted twice" do
+    setup_inbox!()
+
+    message = %{
+      direction: "inbound",
+      customer: "+233201111111",
+      business: @phone,
+      body: "Thanks",
+      external_id: "wamid.history",
+      at: ~U[2026-12-01 12:00:00Z]
+    }
+
+    assert :ok = DirectAdminWhatsApp.record_coexistence_message(message)
+    assert :ok = DirectAdminWhatsApp.record_coexistence_message(message)
+
+    assert [[1]] =
+             Repo.query!("SELECT count(*) FROM public.whatsapp_inbox_messages").rows
+  end
+
+  defp setup_inbox! do
     :ok = Sandbox.checkout(Repo)
     [[database]] = Repo.query!("SELECT current_database()").rows
 
@@ -154,21 +204,6 @@ defmodule Mithril.WhatsApp.CoexistenceTest do
       ON public.whatsapp_inbox_messages (external_id)
       WHERE external_id IS NOT NULL
     """)
-
-    message = %{
-      direction: "inbound",
-      customer: "+233201111111",
-      business: @phone,
-      body: "Thanks",
-      external_id: "wamid.history",
-      at: ~U[2026-12-01 12:00:00Z]
-    }
-
-    assert :ok = DirectAdminWhatsApp.record_coexistence_message(message)
-    assert :ok = DirectAdminWhatsApp.record_coexistence_message(message)
-
-    assert [[1]] =
-             Repo.query!("SELECT count(*) FROM public.whatsapp_inbox_messages").rows
   end
 
   defp webhook do

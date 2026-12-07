@@ -74,4 +74,11 @@ defmodule Mithril.WhatsApp.Recruitment.ApplicationFormTest do
       }
     }
   end
+
+  test "legacy cleaning labels retain the full service catalog" do
+    payload = %{"services" => %{"specializations" => ["Residential", "Window cleaning"]}}
+    catalog = [%{name: "Home cleaning", category: "Cleaning"}]
+
+    assert ApplicationForm.services_for(payload, catalog) == catalog
+  end
 end
