@@ -483,6 +483,32 @@ if admin_from = System.get_env("TWILIO_WHATSAPP_ADMIN_FROM") do
   config :mithril, :twilio_whatsapp_admin_from, admin_from
 end
 
+# WhatsApp Business app coexistence. The phone number stays on the handset
+# and Instaclean Chat sends through the Cloud API for that same number.
+if coexistence_phone = System.get_env("WHATSAPP_COEXISTENCE_PHONE") do
+  config :mithril, :whatsapp_coexistence_phone, coexistence_phone
+end
+
+if cloud_phone_number_id = System.get_env("WHATSAPP_CLOUD_PHONE_NUMBER_ID") do
+  config :mithril, :whatsapp_cloud_phone_number_id, cloud_phone_number_id
+end
+
+if cloud_access_token = System.get_env("WHATSAPP_CLOUD_ACCESS_TOKEN") do
+  config :mithril, :whatsapp_cloud_access_token, cloud_access_token
+end
+
+if cloud_app_secret = System.get_env("WHATSAPP_CLOUD_APP_SECRET") do
+  config :mithril, :whatsapp_cloud_app_secret, cloud_app_secret
+end
+
+if cloud_verify_token = System.get_env("WHATSAPP_CLOUD_VERIFY_TOKEN") do
+  config :mithril, :whatsapp_cloud_verify_token, cloud_verify_token
+end
+
+if cloud_api_version = System.get_env("WHATSAPP_CLOUD_API_VERSION") do
+  config :mithril, :whatsapp_cloud_api_version, cloud_api_version
+end
+
 if welcome_sid = System.get_env("TWILIO_WHATSAPP_WELCOME_CONTENT_SID") do
   config :mithril, :twilio_whatsapp_welcome_content_sid, welcome_sid
 end

@@ -193,6 +193,35 @@ defmodule MithrilWeb.Schemas.DirectAdminWhatsApp do
     })
   end
 
+  defmodule Line do
+    require OpenApiSpex
+    alias OpenApiSpex.Schema
+
+    OpenApiSpex.schema(%{
+      title: "DirectAdminWhatsAppLine",
+      type: :object,
+      properties: %{
+        name: %Schema{type: :string},
+        phone: %Schema{type: :string},
+        channel: %Schema{type: :string, enum: ["twilio", "coexistence"]}
+      },
+      required: [:name, :phone, :channel]
+    })
+  end
+
+  defmodule LineListResponse do
+    require OpenApiSpex
+    alias MithrilWeb.Schemas.DirectAdminWhatsApp.Line
+    alias OpenApiSpex.Schema
+
+    OpenApiSpex.schema(%{
+      title: "DirectAdminWhatsAppLineListResponse",
+      type: :object,
+      properties: %{lines: %Schema{type: :array, items: Line}},
+      required: [:lines]
+    })
+  end
+
   defmodule MutationResponse do
     require OpenApiSpex
     alias OpenApiSpex.Schema

@@ -7,6 +7,7 @@ defmodule Mithril.DirectAdminWhatsApp do
   alias Mithril.Auth.Phone
   alias Mithril.Auth.SMS
   alias Mithril.Repo
+  alias Mithril.WhatsApp.Coexistence
   alias Mithril.WhatsApp.Recruitment.Outbound
   alias Mithril.WhatsApp.SessionFollowUpTemplate
 
@@ -41,31 +42,86 @@ defmodule Mithril.DirectAdminWhatsApp do
 
   def admin_destination?(_), do: false
 
-  def list_threads(user_id) do
+  def list_lines(user_id) do
     with {:ok, uid} <- dump_uuid(user_id),
          :ok <- require_admin(uid) do
-      case Repo.query("""
-           SELECT jsonb_build_object(
-             'phoneE164', t.phone_e164,
-             'lastAt', t.created_at,
-             'preview', left(t.body, 120),
-             'userId', t.user_id,
-             'displayLabel', COALESCE(
-               NULLIF(btrim(p.fullname), ''),
-               NULLIF(btrim(concat_ws(' ', p.firstname, p.lastname)), ''),
-               t.phone_e164
+      {:ok, Coexistence.lines()}
+    else
+      :error -> {:error, :invalid_user}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def synchronize_coexistence(user_id) do
+    with {:ok, uid} <- dump_uuid(user_id),
+         :ok <- require_admin(uid) do
+      Coexistence.synchronize()
+    else
+      :error -> {:error, :invalid_user}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def record_coexistence_message(%{direction: direction} = message)
+      when direction in ["inbound", "outbound"] do
+    with {:ok, customer} <- normalize_phone(message.customer),
+         {:ok, business} <- normalize_phone(message.business),
+         {:ok, body} <- coexistence_body(message.body),
+         {:ok, thread_user} <- resolve_user_id(customer) do
+      insert_coexistence(
+        direction,
+        customer,
+        body,
+        thread_user,
+        business,
+        message[:at],
+        message[:external_id]
+      )
+    else
+      {:error, reason} when reason in [:invalid_phone, :invalid_request] -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def record_coexistence_message(_), do: :ok
+
+  def list_threads(user_id, business \\ nil) do
+    with {:ok, uid} <- dump_uuid(user_id),
+         :ok <- require_admin(uid),
+         {:ok, business} <- optional_business(business) do
+      {filter, params} =
+        if business do
+          {"WHERE business_phone_e164 = $1", [business]}
+        else
+          {"", []}
+        end
+
+      case Repo.query(
+             """
+             SELECT jsonb_build_object(
+               'phoneE164', t.phone_e164,
+               'lastAt', t.created_at,
+               'preview', left(t.body, 120),
+               'userId', t.user_id,
+               'displayLabel', COALESCE(
+                 NULLIF(btrim(p.fullname), ''),
+                 NULLIF(btrim(concat_ws(' ', p.firstname, p.lastname)), ''),
+                 t.phone_e164
+               )
              )
-           )
-           FROM (
-             SELECT DISTINCT ON (phone_e164)
-               phone_e164, created_at, body, user_id
-             FROM public.whatsapp_inbox_messages
-             ORDER BY phone_e164, created_at DESC
-           ) t
-           LEFT JOIN public.profiles p ON p.id = t.user_id
-           ORDER BY t.created_at DESC
-           LIMIT 200
-           """) do
+             FROM (
+               SELECT DISTINCT ON (phone_e164)
+                 phone_e164, created_at, body, user_id
+               FROM public.whatsapp_inbox_messages
+               #{filter}
+               ORDER BY phone_e164, created_at DESC
+             ) t
+             LEFT JOIN public.profiles p ON p.id = t.user_id
+             ORDER BY t.created_at DESC
+             LIMIT 200
+             """,
+             params
+           ) do
         {:ok, result} -> {:ok, Enum.map(result.rows, &hd/1)}
         {:error, error} -> database_error(error)
       end
@@ -75,10 +131,18 @@ defmodule Mithril.DirectAdminWhatsApp do
     end
   end
 
-  def list_messages(user_id, phone) do
+  def list_messages(user_id, phone, business \\ nil) do
     with {:ok, uid} <- dump_uuid(user_id),
          :ok <- require_admin(uid),
-         {:ok, e164} <- normalize_phone(phone) do
+         {:ok, e164} <- normalize_phone(phone),
+         {:ok, business} <- optional_business(business) do
+      {filter, params} =
+        if business do
+          {"AND m.business_phone_e164 = $2", [e164, business]}
+        else
+          {"", [e164]}
+        end
+
       case Repo.query(
              """
              SELECT jsonb_build_object(
@@ -93,10 +157,11 @@ defmodule Mithril.DirectAdminWhatsApp do
              )
              FROM public.whatsapp_inbox_messages m
              WHERE m.phone_e164 = $1
+             #{filter}
              ORDER BY m.created_at ASC
              LIMIT 500
              """,
-             [e164]
+             params
            ) do
         {:ok, result} -> {:ok, Enum.map(result.rows, &hd/1)}
         {:error, error} -> database_error(error)
@@ -186,12 +251,27 @@ defmodule Mithril.DirectAdminWhatsApp do
   end
 
   defp deliver_for_session(e164, from, body) do
+    if Coexistence.line?(from) do
+      deliver_coexistence_session(e164, body)
+    else
+      if SessionFollowUpTemplate.within_window?(last_inbound_at(e164), DateTime.utc_now()) do
+        with :ok <- deliver_whatsapp(e164, from, body) do
+          {:ok, body}
+        end
+      else
+        deliver_follow_up(e164, from, body)
+      end
+    end
+  end
+
+  # Cloud API replies follow the 24-hour window. Messages typed on the phone do not.
+  defp deliver_coexistence_session(e164, body) do
     if SessionFollowUpTemplate.within_window?(last_inbound_at(e164), DateTime.utc_now()) do
-      with :ok <- deliver_whatsapp(e164, from, body) do
+      with :ok <- Coexistence.send_text(e164, body) do
         {:ok, body}
       end
     else
-      deliver_follow_up(e164, from, body)
+      {:error, :session_window_closed}
     end
   end
 
@@ -266,6 +346,14 @@ defmodule Mithril.DirectAdminWhatsApp do
   end
 
   defp deliver_content(e164, from, content_sid, variables) do
+    if Coexistence.line?(from) do
+      {:error, :session_template_unavailable}
+    else
+      deliver_twilio_content(e164, from, content_sid, variables)
+    end
+  end
+
+  defp deliver_twilio_content(e164, from, content_sid, variables) do
     to = whatsapp_address(e164)
     from_addr = whatsapp_address(from)
 
@@ -311,6 +399,58 @@ defmodule Mithril.DirectAdminWhatsApp do
       {:error, error} -> database_error(error)
     end
   end
+
+  defp insert_coexistence(direction, customer, body, thread_user, business, at, external_id) do
+    case Repo.query(
+           """
+           INSERT INTO public.whatsapp_inbox_messages (
+             direction, phone_e164, body, user_id, business_phone_e164, created_at, external_id
+           ) VALUES ($1, $2, $3, $4, $5, COALESCE($6, now()), $7)
+           ON CONFLICT (external_id) WHERE external_id IS NOT NULL DO NOTHING
+           """,
+           [direction, customer, body, thread_user, digits_only(business), at, external_id]
+         ) do
+      {:ok, _} ->
+        :ok
+
+      {:error, error} ->
+        if missing_external_id?(error) do
+          Logger.warning(
+            "whatsapp_inbox_messages.external_id is missing; apply 20261202183000_whatsapp_inbox_external_id.sql"
+          )
+
+          insert_coexistence_plain(direction, customer, body, thread_user, business, at)
+        else
+          database_error(error)
+        end
+    end
+  end
+
+  defp insert_coexistence_plain(direction, customer, body, thread_user, business, at) do
+    case Repo.query(
+           """
+           INSERT INTO public.whatsapp_inbox_messages (
+             direction, phone_e164, body, user_id, business_phone_e164, created_at
+           ) VALUES ($1, $2, $3, $4, $5, COALESCE($6, now()))
+           """,
+           [direction, customer, body, thread_user, digits_only(business), at]
+         ) do
+      {:ok, _} -> :ok
+      {:error, error} -> database_error(error)
+    end
+  end
+
+  defp missing_external_id?(%Postgrex.Error{postgres: %{code: code}})
+       when code in [:undefined_column, :invalid_column_reference],
+       do: true
+
+  defp missing_external_id?(_), do: false
+
+  defp coexistence_body(value) when is_binary(value) do
+    required_body(String.slice(value, 0, 2_000))
+  end
+
+  defp coexistence_body(_), do: {:error, :invalid_request}
 
   defp insert_outbound(e164, body, thread_user, admin_uid, from) do
     case Repo.query(
@@ -560,6 +700,18 @@ defmodule Mithril.DirectAdminWhatsApp do
   defp customer_payload(user_id, name, phone, created) do
     %{"userId" => user_id, "name" => name, "phoneE164" => phone, "created" => created}
   end
+
+  defp optional_business(nil), do: {:ok, nil}
+  defp optional_business(""), do: {:ok, nil}
+
+  defp optional_business(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> {:ok, nil}
+      trimmed -> normalize_phone(trimmed)
+    end
+  end
+
+  defp optional_business(_), do: {:error, :invalid_phone}
 
   defp normalize_phone(value) when is_binary(value) do
     stripped =

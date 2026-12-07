@@ -4,21 +4,22 @@ defmodule Mithril.WhatsApp.Recruitment.Conversation do
   require Logger
 
   alias Mithril.DirectAdminWhatsApp
+  alias Mithril.WhatsApp.Recruitment.ApplicationForm
   alias Mithril.WhatsApp.Recruitment.Leads
   alias Mithril.WhatsApp.Recruitment.Outbound
   alias Mithril.WhatsApp.Recruitment.Parse
   alias Mithril.WhatsApp.Recruitment.Payload
   alias Mithril.WhatsApp.Recruitment.Rosie
 
-  @q_prior "Have you worked as a Worker before?"
-  @q_ref2 "Add a second reference?"
-  @q_ref3 "Add a third reference?"
-  @q_office "Have you cleaned offices before?"
-  @q_cook "Completed a cooking course?"
-  @q_license "Do you have a valid driver license?"
-  @q_terms "Agree to Terms, Privacy, and 15% platform fee on completed bookings?"
-  @q_background "Consent to background check?"
-  @q_equipment "Own cleaning equipment?"
+  @q_prior "Have you worked as a cleaner before?"
+  @q_ref2 "Add a second guarantor?"
+  @q_ref3 "Add a third guarantor?"
+  @q_office "Have you cleaned offices?"
+  @q_cook "Have you completed a cooking course?"
+  @q_license "Do you have a valid driver's license?"
+  @q_terms "Agree to the Terms of Service and Privacy Policy, including the 15% service fee on bookings made through the platform?"
+  @q_background "Consent to a background check as part of the verification process?"
+  @q_equipment "Do you have your own equipment for the services you offer?"
   @address_prompt "What is your home address?\n\nYou can:\n1. Type your full address or nearest landmark\n2. Share your current WhatsApp location pin\n\nExample: East Legon, near American House"
   @relationships ["Client", "Employer", "Supervisor", "Family Friend", "Colleague"]
 
@@ -113,9 +114,9 @@ defmodule Mithril.WhatsApp.Recruitment.Conversation do
           Parse.normalize_ghana_phone(from) || String.trim(from)
         )
 
-      adv = Payload.advance(lead, "personal_email")
+      adv = Payload.advance(lead, "personal_first_name")
       save(from, Map.merge(adv, %{payload: p}))
-      reply({:text, "What is your email address?\n\nReply SKIP to add it later."}, ctx)
+      reply({:text, "What is your first name?"}, ctx)
     else
       reply(welcome(), ctx)
     end
@@ -207,8 +208,8 @@ defmodule Mithril.WhatsApp.Recruitment.Conversation do
           message,
           ctx,
           ["personalInfo", "lastName"],
-          "personal_address",
-          @address_prompt,
+          "personal_email",
+          "What is your email address?\n\nReply SKIP to add it later.",
           "Please enter your last name.\n\nWhat is your last name?",
           name?: true
         )
@@ -228,13 +229,16 @@ defmodule Mithril.WhatsApp.Recruitment.Conversation do
           ctx,
           ["personalInfo", "city"],
           "personal_bio",
-          "Tell customers about yourself (max 500 chars).\n\nReply SKIP to add later.",
+          "Bio / about you (optional, max 500 characters).\n\nReply SKIP to add it later.",
           "Please type which area you are in.\n\nWhich area? (free text)",
           area?: true
         )
 
       "personal_bio" ->
         personal_bio(from, lead, p, message, cmd, ctx)
+
+      "worker_roles" ->
+        worker_roles(from, lead, p, message, ctx)
 
       "experience_has_cleaned" ->
         experience_has_cleaned(from, lead, p, message, ctx)
@@ -247,11 +251,11 @@ defmodule Mithril.WhatsApp.Recruitment.Conversation do
           message,
           ctx,
           4,
-          ["<1 year", "1–2 years", "3–5 years", ">5 years"],
+          ApplicationForm.years(),
           ["experience", "yearsOfExperience"],
           "previous_employers",
-          "Where have you worked before?\n\nReply SKIP if not applicable.",
-          years_prompt()
+          "Previous employers (optional).\n\nReply SKIP if none.",
+          numbered_years()
         )
 
       "previous_employers" ->
@@ -264,7 +268,7 @@ defmodule Mithril.WhatsApp.Recruitment.Conversation do
           ctx,
           ["experience", "previousEmployers"],
           "ref1_name",
-          "Reference 1: what is their name?"
+          "Name some of your domestic guarantors (not family).\n\nGuarantor 1 — what is their name?"
         )
 
       "ref1_name" ->
@@ -276,8 +280,8 @@ defmodule Mithril.WhatsApp.Recruitment.Conversation do
           ctx,
           ["references", "client1Name"],
           "ref1_contact",
-          "Reference 1 phone?\nExample: +233 55 123 4567",
-          "A name is required for this reference.\n\nReference 1: what is their name?"
+          "Guarantor 1 — what is their number?\nExample: 024 412 3456",
+          "A name is required.\n\nGuarantor 1 — what is their name?"
         )
 
       "ref1_contact" ->
@@ -288,9 +292,9 @@ defmodule Mithril.WhatsApp.Recruitment.Conversation do
           message,
           ctx,
           ["references", "client1Contact"],
-          "ref1_relationship",
-          relationship_prompt(1),
-          "That does not look like a valid phone number.\n\nReference 1 phone?\nExample: +233 55 123 4567"
+          "ask_ref2",
+          yes_no(@q_ref2),
+          "That does not look like a valid phone number.\n\nGuarantor 1 — what is their number?\nExample: 024 412 3456"
         )
 
       "ref1_relationship" ->
@@ -318,7 +322,7 @@ defmodule Mithril.WhatsApp.Recruitment.Conversation do
           ctx,
           "ref2_name",
           "ask_ref3",
-          "Reference 2: name?",
+          "Guarantor 2 — what is their name?",
           yes_no(@q_ref3),
           @q_ref2
         )
@@ -332,8 +336,8 @@ defmodule Mithril.WhatsApp.Recruitment.Conversation do
           ctx,
           ["references", "client2Name"],
           "ref2_contact",
-          "Reference 2 phone?",
-          "Please enter their name.\n\nReference 2: name?"
+          "Guarantor 2 — what is their number?\nExample: 024 412 3456",
+          "Please enter their name.\n\nGuarantor 2 — what is their name?"
         )
 
       "ref2_contact" ->
@@ -344,9 +348,9 @@ defmodule Mithril.WhatsApp.Recruitment.Conversation do
           message,
           ctx,
           ["references", "client2Contact"],
-          "ref2_relationship",
-          relationship_prompt(nil),
-          "That does not look like a valid phone number.\n\nReference 2 phone?"
+          "ask_ref3",
+          yes_no(@q_ref3),
+          "That does not look like a valid phone number.\n\nGuarantor 2 — what is their number?\nExample: 024 412 3456"
         )
 
       "ref2_relationship" ->
@@ -373,9 +377,9 @@ defmodule Mithril.WhatsApp.Recruitment.Conversation do
           message,
           ctx,
           "ref3_name",
-          "client_description",
-          "Reference 3: name?",
-          {:menu, client_desc_prompt()},
+          ApplicationForm.after_guarantors(p),
+          "Guarantor 3 — what is their name?",
+          form_reply(ApplicationForm.after_guarantors(p), p),
           @q_ref3
         )
 
@@ -388,8 +392,8 @@ defmodule Mithril.WhatsApp.Recruitment.Conversation do
           ctx,
           ["references", "client3Name"],
           "ref3_contact",
-          "Reference 3 phone?",
-          "Please enter their name.\n\nReference 3: name?"
+          "Guarantor 3 — what is their number?\nExample: 024 412 3456",
+          "Please enter their name.\n\nGuarantor 3 — what is their name?"
         )
 
       "ref3_contact" ->
@@ -400,9 +404,9 @@ defmodule Mithril.WhatsApp.Recruitment.Conversation do
           message,
           ctx,
           ["references", "client3Contact"],
-          "ref3_relationship",
-          relationship_prompt(nil),
-          "That does not look like a valid phone number.\n\nReference 3 phone?"
+          ApplicationForm.after_guarantors(p),
+          form_reply(ApplicationForm.after_guarantors(p), p),
+          "That does not look like a valid phone number.\n\nGuarantor 3 — what is their number?\nExample: 024 412 3456"
         )
 
       "ref3_relationship" ->
@@ -421,19 +425,10 @@ defmodule Mithril.WhatsApp.Recruitment.Conversation do
         )
 
       "client_description" ->
-        menu(
-          from,
-          lead,
-          p,
-          message,
-          ctx,
-          5,
-          client_desc_opts(),
-          ["experience", "clientDescription"],
-          "specializations",
-          {:multi, spec_prompt(), 5},
-          client_desc_prompt()
-        )
+        client_description(from, lead, p, message, ctx)
+
+      "client_description_own" ->
+        client_description_own(from, lead, p, message, ctx)
 
       "specializations" ->
         multi(
@@ -487,17 +482,13 @@ defmodule Mithril.WhatsApp.Recruitment.Conversation do
         work_areas(from, lead, p, message, ctx)
 
       "office_cleaning_skill" ->
-        yes_no_set(
-          from,
-          lead,
-          p,
-          message,
-          ctx,
-          ["skills", "cleanedOffices"],
-          "ironing_confidence",
-          {:menu, confidence_prompt("Ironing")},
-          @q_office
-        )
+        office_cleaning(from, lead, p, message, ctx)
+
+      "childcare_experience" ->
+        yes_no_skill(from, lead, p, message, ctx, "childcareExperience", "childcare_experience")
+
+      "lawn_care" ->
+        lawn_care(from, lead, p, message, ctx)
 
       "ironing_confidence" ->
         menu(
@@ -546,46 +537,43 @@ defmodule Mithril.WhatsApp.Recruitment.Conversation do
         )
 
       "cooking_course" ->
-        yes_no_set(
-          from,
-          lead,
-          p,
-          message,
-          ctx,
-          ["skills", "cookingCourse"],
-          "drivers_license",
-          yes_no(@q_license),
-          @q_cook
-        )
+        cooking_course(from, lead, p, message, ctx)
 
       "drivers_license" ->
-        yes_no_set(
-          from,
-          lead,
-          p,
-          message,
-          ctx,
-          ["skills", "driversLicense"],
-          "local_languages",
-          {:multi, local_lang_prompt(), 5},
-          @q_license
-        )
+        drivers_license(from, lead, p, message, ctx)
 
       "local_languages" ->
-        languages(
-          from,
-          lead,
-          p,
-          message,
-          ctx,
-          5,
-          ["Twi", "Ga", "Ewe", "Hausa", "None"],
-          5,
-          ["skills", "localLanguages"],
-          "international_languages",
-          {:multi, intl_lang_prompt(), 4},
-          local_lang_prompt()
-        )
+        local_languages(from, lead, p, message, cmd, ctx)
+
+      "cpr_trained" ->
+        training_yes_no(from, lead, p, message, ctx, "cprTrained", "cpr_trained")
+
+      "cpr_provider" ->
+        training_text(from, lead, p, message, ctx, "cprProvider", "cpr_provider")
+
+      "cpr_year" ->
+        training_year(from, lead, p, message, ctx, "cprYear", "cpr_year")
+
+      "cook_trained" ->
+        training_yes_no(from, lead, p, message, ctx, "cookTrained", "cook_trained")
+
+      "cook_provider" ->
+        training_text(from, lead, p, message, ctx, "cookProvider", "cook_provider")
+
+      "cook_year" ->
+        training_year(from, lead, p, message, ctx, "cookYear", "cook_year")
+
+      "chef_association" ->
+        training_yes_no(from, lead, p, message, ctx, "chefAssociationMember", "chef_association")
+
+      "chef_association_name" ->
+        training_text(from, lead, p, message, ctx, "chefAssociationName", "chef_association_name")
+
+      "housekeeper_arrangements" ->
+        housekeeper_arrangements(from, lead, p, message, ctx)
+
+      "housekeeper_duties" ->
+        housekeeper_duties(from, lead, p, message, ctx)
 
       "international_languages" ->
         international_languages(from, lead, p, message, ctx)
@@ -614,26 +602,343 @@ defmodule Mithril.WhatsApp.Recruitment.Conversation do
     end
   end
 
-  defp personal_email(from, lead, p, message, cmd, ctx) do
-    if cmd == "SKIP" do
-      p = put_in(p, ["personalInfo", "email"], nil)
-      advance_save(from, lead, p, "personal_first_name", %{email: nil})
-      reply({:text, "What is your first name?"}, ctx)
+  defp worker_roles(from, lead, p, message, ctx) do
+    case ApplicationForm.parse_roles(message) do
+      nil ->
+        reply({:multi, ApplicationForm.roles_prompt(), 7}, ctx)
+
+      role_ids ->
+        p =
+          p
+          |> put_in(["services", "workerRoles"], role_ids)
+          |> put_in(
+            ["services", "specializations"],
+            ApplicationForm.specializations_for(role_ids)
+          )
+
+        next = ApplicationForm.after_roles(p)
+        advance_save(from, lead, p, next)
+        reply(form_reply(next, p), ctx)
+    end
+  end
+
+  defp client_description(from, lead, p, message, ctx) do
+    case ApplicationForm.client_description_choice(message) do
+      nil ->
+        reply(form_reply("client_description", p), ctx)
+
+      6 ->
+        advance_save(from, lead, p, "client_description_own")
+        reply(form_reply("client_description_own", p), ctx)
+
+      n ->
+        p =
+          put_in(p, ["experience", "clientDescription"], ApplicationForm.client_description_at(n))
+
+        next = ApplicationForm.after_client_description(p)
+        advance_save(from, lead, p, next)
+        reply(form_reply(next, p), ctx)
+    end
+  end
+
+  defp client_description_own(from, lead, p, message, ctx) do
+    text = String.trim(message)
+
+    if text == "" or text == ApplicationForm.own_description_label() do
+      reply(form_reply("client_description_own", p), ctx)
     else
-      if Parse.validate_email(message) do
+      p = put_in(p, ["experience", "clientDescription"], text)
+      next = ApplicationForm.after_client_description(p)
+      advance_save(from, lead, p, next)
+      reply(form_reply(next, p), ctx)
+    end
+  end
+
+  defp office_cleaning(from, lead, p, message, ctx) do
+    next =
+      if ApplicationForm.pro_flow?(p),
+        do: ApplicationForm.next_skill("office_cleaning_skill", p),
+        else: "ironing_confidence"
+
+    next_reply =
+      if ApplicationForm.pro_flow?(p),
+        do: form_reply(next, p),
+        else: {:menu, confidence_prompt("Ironing")}
+
+    yes_no_set(
+      from,
+      lead,
+      p,
+      message,
+      ctx,
+      ["skills", "cleanedOffices"],
+      next,
+      next_reply,
+      @q_office
+    )
+  end
+
+  defp cooking_course(from, lead, p, message, ctx) do
+    next =
+      if ApplicationForm.pro_flow?(p),
+        do: ApplicationForm.next_skill("cooking_course", p),
+        else: "drivers_license"
+
+    next_reply =
+      if ApplicationForm.pro_flow?(p), do: form_reply(next, p), else: yes_no(@q_license)
+
+    yes_no_set(
+      from,
+      lead,
+      p,
+      message,
+      ctx,
+      ["skills", "cookingCourse"],
+      next,
+      next_reply,
+      @q_cook
+    )
+  end
+
+  defp drivers_license(from, lead, p, message, ctx) do
+    case Parse.yes_no_choice(message) do
+      nil ->
+        reply(form_reply("drivers_license", p), ctx)
+
+      2 ->
+        if ApplicationForm.driver?(p) do
+          reply(
+            {:text,
+             "A driver's license is required for drivers.\n\n#{ApplicationForm.continue_prompt("drivers_license", p) |> elem(1)}"},
+            ctx
+          )
+        else
+          finish_yes_no(
+            from,
+            lead,
+            p,
+            ["skills", "driversLicense"],
+            false,
+            "drivers_license",
+            ctx
+          )
+        end
+
+      _ ->
+        finish_yes_no(from, lead, p, ["skills", "driversLicense"], true, "drivers_license", ctx)
+    end
+  end
+
+  defp local_languages(from, lead, p, message, cmd, ctx) do
+    if ApplicationForm.pro_flow?(p) do
+      cond do
+        cmd == "SKIP" ->
+          p = put_in(p, ["skills", "localLanguages"], [])
+          finish_skill(from, lead, p, "local_languages", ctx)
+
+        sel = Parse.parse_multi_select(message, 4) ->
+          p = put_in(p, ["skills", "localLanguages"], ApplicationForm.language_ids(sel))
+          finish_skill(from, lead, p, "local_languages", ctx)
+
+        true ->
+          reply(form_reply("local_languages", p), ctx)
+      end
+    else
+      languages(
+        from,
+        lead,
+        p,
+        message,
+        ctx,
+        5,
+        ["Twi", "Ga", "Ewe", "Hausa", "None"],
+        5,
+        ["skills", "localLanguages"],
+        "international_languages",
+        {:multi, intl_lang_prompt(), 4},
+        local_lang_prompt()
+      )
+    end
+  end
+
+  defp yes_no_skill(from, lead, p, message, ctx, field, step) do
+    case Parse.yes_no_choice(message) do
+      nil ->
+        reply(form_reply(step, p), ctx)
+
+      n ->
+        p = put_in(p, ["skills", field], n == 1)
+        finish_skill(from, lead, p, step, ctx)
+    end
+  end
+
+  defp lawn_care(from, lead, p, message, ctx) do
+    case Parse.parse_menu_choice(message, 3) do
+      nil ->
+        reply(form_reply("lawn_care", p), ctx)
+
+      n ->
+        p = put_in(p, ["skills", "lawnCareConfidence"], ApplicationForm.lawn_value(n))
+        finish_skill(from, lead, p, "lawn_care", ctx)
+    end
+  end
+
+  defp training_yes_no(from, lead, p, message, ctx, field, step) do
+    case Parse.yes_no_choice(message) do
+      nil ->
+        reply(form_reply(step, p), ctx)
+
+      n ->
+        p = put_in(p, ["skills", field], n == 1)
+
+        next =
+          ApplicationForm.after_optional_training(step, p, n == 1)
+          |> clear_training_details(p, step, n == 1)
+
+        {p, next} = next
+        advance_save(from, lead, p, next)
+        reply(form_reply(next, p), ctx)
+    end
+  end
+
+  defp training_text(from, lead, p, message, ctx, field, step) do
+    text = String.trim(message)
+
+    if text == "" do
+      reply(form_reply(step, p), ctx)
+    else
+      p = put_in(p, ["skills", field], text)
+      next = ApplicationForm.after_training_detail(step, p)
+      advance_save(from, lead, p, next)
+      reply(form_reply(next, p), ctx)
+    end
+  end
+
+  defp training_year(from, lead, p, message, ctx, field, step) do
+    if ApplicationForm.valid_year?(message) do
+      p = put_in(p, ["skills", field], String.trim(message))
+      next = ApplicationForm.after_training_detail(step, p)
+      advance_save(from, lead, p, next)
+      reply(form_reply(next, p), ctx)
+    else
+      reply(
+        {:text, "Enter a 4-digit year from 1950 onward.\n\n#{form_text(step, p)}"},
+        ctx
+      )
+    end
+  end
+
+  defp housekeeper_arrangements(from, lead, p, message, ctx) do
+    case Parse.parse_multi_select(message, 2) do
+      sel when is_list(sel) and sel != [] ->
+        p = put_in(p, ["skills", "housekeeperArrangements"], ApplicationForm.arrangement_ids(sel))
+        finish_skill(from, lead, p, "housekeeper_arrangements", ctx)
+
+      _ ->
+        reply(form_reply("housekeeper_arrangements", p), ctx)
+    end
+  end
+
+  defp housekeeper_duties(from, lead, p, message, ctx) do
+    case Parse.parse_multi_select(message, 13) do
+      sel when is_list(sel) and sel != [] ->
+        p = put_in(p, ["skills", "housekeeperDuties"], ApplicationForm.duty_ids(sel))
+        finish_skill(from, lead, p, "housekeeper_duties", ctx)
+
+      _ ->
+        reply(form_reply("housekeeper_duties", p), ctx)
+    end
+  end
+
+  defp finish_yes_no(from, lead, p, path, value, step, ctx) do
+    p = put_in(p, path, value)
+
+    next =
+      if ApplicationForm.pro_flow?(p),
+        do: ApplicationForm.next_skill(step, p),
+        else: "local_languages"
+
+    advance_save(from, lead, p, next)
+    reply(form_reply(next, p), ctx)
+  end
+
+  defp finish_skill(from, lead, p, step, ctx) do
+    next = ApplicationForm.next_skill(step, p)
+    advance_save(from, lead, p, next)
+    reply(form_reply(next, p), ctx)
+  end
+
+  defp clear_training_details(next, p, "cpr_trained", false) do
+    {put_in(p, ["skills", "cprProvider"], "") |> put_in(["skills", "cprYear"], ""), next}
+  end
+
+  defp clear_training_details(next, p, "cook_trained", false) do
+    {put_in(p, ["skills", "cookProvider"], "") |> put_in(["skills", "cookYear"], ""), next}
+  end
+
+  defp clear_training_details(next, p, "chef_association", false) do
+    {put_in(p, ["skills", "chefAssociationName"], ""), next}
+  end
+
+  defp clear_training_details(next, p, _step, _yes), do: {p, next}
+
+  defp form_reply(step, payload) do
+    case ApplicationForm.continue_prompt(step, payload) do
+      {:equipment, question} ->
+        equipment_qr(question)
+
+      {:text, text} when step in ["terms_agreement", "background_check"] ->
+        accept_qr(String.replace(text, ~r/\n\n1\. Accept\z/, ""))
+
+      {:text, text} ->
+        if String.contains?(text, "1. Yes\n2. No"), do: yes_no(text), else: {:text, text}
+
+      other ->
+        other
+    end
+  end
+
+  defp form_text(step, payload) do
+    case ApplicationForm.continue_prompt(step, payload) do
+      {_kind, text, _max} -> text
+      {_kind, text} -> text
+    end
+  end
+
+  defp numbered_years, do: form_text("years_of_experience", %{})
+
+  defp personal_email(from, lead, p, message, cmd, ctx) do
+    cond do
+      cmd == "SKIP" ->
+        p = put_in(p, ["personalInfo", "email"], nil)
+        advance_personal(from, lead, p, %{email: nil}, ctx)
+
+      Parse.validate_email(message) ->
         email = Parse.normalize_email(message)
         p = put_in(p, ["personalInfo", "email"], email)
-        advance_save(from, lead, p, "personal_first_name", %{email: email})
-        reply({:text, "What is your first name?"}, ctx)
-      else
+        advance_personal(from, lead, p, %{email: email}, ctx)
+
+      true ->
         reply(
           {:text,
            "That does not look like a valid email.\n\nWhat is your email address? Reply SKIP to add it later."},
           ctx
         )
-      end
     end
   end
+
+  defp advance_personal(from, lead, p, extra, ctx) do
+    if blank?(get_in(p, ["personalInfo", "firstName"])) do
+      advance_save(from, lead, p, "personal_first_name", extra)
+      reply({:text, "What is your first name?"}, ctx)
+    else
+      advance_save(from, lead, p, "personal_address", extra)
+      reply({:text, @address_prompt}, ctx)
+    end
+  end
+
+  defp blank?(value) when is_binary(value), do: String.trim(value) == ""
+  defp blank?(_), do: true
 
   defp personal_address(from, lead, p, message, ctx, lat, lng) do
     if String.trim(message) == "" and is_nil(lat) do
@@ -657,7 +962,7 @@ defmodule Mithril.WhatsApp.Recruitment.Conversation do
   end
 
   defp personal_city_area(from, lead, p, message, ctx) do
-    areas = Payload.areas()
+    areas = ApplicationForm.cities()
 
     case Parse.parse_menu_choice(message, length(areas)) do
       nil ->
@@ -674,7 +979,8 @@ defmodule Mithril.WhatsApp.Recruitment.Conversation do
           advance_save(from, lead, p, "personal_bio", %{area: area})
 
           reply(
-            {:text, "Tell customers about yourself (max 500 chars).\n\nReply SKIP to add later."},
+            {:text,
+             "Bio / about you (optional, max 500 characters).\n\nReply SKIP to add it later."},
             ctx
           )
         end
@@ -685,20 +991,20 @@ defmodule Mithril.WhatsApp.Recruitment.Conversation do
     cond do
       cmd == "SKIP" ->
         p = put_in(p, ["personalInfo", "bio"], "")
-        advance_save(from, lead, p, "experience_has_cleaned")
-        reply(yes_no(@q_prior), ctx)
+        advance_save(from, lead, p, "worker_roles")
+        reply({:multi, ApplicationForm.roles_prompt(), 7}, ctx)
 
       String.length(message) > 500 ->
         reply(
           {:text,
-           "Too long. Max 500 characters.\n\nTell customers about yourself, or reply SKIP to add it later."},
+           "Too long. Max 500 characters.\n\nBio / about you, or reply SKIP to add it later."},
           ctx
         )
 
       true ->
         p = put_in(p, ["personalInfo", "bio"], String.trim(message))
-        advance_save(from, lead, p, "experience_has_cleaned")
-        reply(yes_no(@q_prior), ctx)
+        advance_save(from, lead, p, "worker_roles")
+        reply({:multi, ApplicationForm.roles_prompt(), 7}, ctx)
     end
   end
 
@@ -720,13 +1026,13 @@ defmodule Mithril.WhatsApp.Recruitment.Conversation do
           |> put_in(["experience", "yearsOfExperience"], "")
           |> put_in(["experience", "previousEmployers"], "")
 
-        advance_save(from, lead, p, "ref1_name")
-        reply({:text, "Reference 1: what is their name?"}, ctx)
+        advance_save(from, lead, p, "previous_employers")
+        reply({:text, "Previous employers (optional).\n\nReply SKIP if none."}, ctx)
 
       _ ->
         p = put_in(p, ["experience", "hasExperience"], true)
         advance_save(from, lead, p, "years_of_experience")
-        reply({:menu, years_prompt()}, ctx)
+        reply({:menu, numbered_years()}, ctx)
     end
   end
 
@@ -738,37 +1044,42 @@ defmodule Mithril.WhatsApp.Recruitment.Conversation do
         if(cmd == "SKIP", do: "", else: String.trim(message))
       )
 
-    catalog = Leads.fetch_service_catalog()
+    catalog = p |> ApplicationForm.services_for(Leads.fetch_service_catalog())
     flow = Map.merge(p["_flow"] || %{}, %{"serviceCatalog" => catalog, "servicesPage" => 0})
     p = Map.put(p, "_flow", flow)
+    next = ApplicationForm.after_services(p)
 
     if catalog == [] do
       p = put_in(p, ["services", "servicesOffered"], [])
-      advance_save(from, lead, p, "equipment")
-      reply(equipment_qr(), ctx)
+      advance_save(from, lead, p, next)
+      reply(form_reply(next, p), ctx)
     else
       advance_save(from, lead, p, "services_offered")
-      reply({:multi, services_prompt(catalog, 0), length(catalog)}, ctx)
+      reply(form_reply("services_offered", p), ctx)
     end
   end
 
   defp services_offered(from, lead, p, message, cmd, ctx) do
-    catalog = get_in(p, ["_flow", "serviceCatalog"]) || Leads.fetch_service_catalog()
+    catalog =
+      get_in(p, ["_flow", "serviceCatalog"]) ||
+        ApplicationForm.services_for(p, Leads.fetch_service_catalog())
+
     p = put_in(p, ["_flow", "serviceCatalog"], catalog)
-    page = get_in(p, ["_flow", "servicesPage"]) || 0
 
     cond do
       cmd == "MORE" ->
+        page = get_in(p, ["_flow", "servicesPage"]) || 0
         max_page = max(0, ceil(length(catalog) / 8) - 1)
         page = min(max_page, page + 1)
         p = put_in(p, ["_flow", "servicesPage"], page)
         save(from, %{payload: p})
-        reply({:multi, services_prompt(catalog, page), length(catalog)}, ctx)
+        reply(form_reply("services_offered", p), ctx)
 
       catalog == [] ->
         p = put_in(p, ["services", "servicesOffered"], [])
-        advance_save(from, lead, p, "equipment")
-        reply(equipment_qr(), ctx)
+        next = ApplicationForm.after_services(p)
+        advance_save(from, lead, p, next)
+        reply(form_reply(next, p), ctx)
 
       true ->
         case Parse.parse_multi_select(message, length(catalog)) do
@@ -780,49 +1091,42 @@ defmodule Mithril.WhatsApp.Recruitment.Conversation do
               end)
 
             p = put_in(p, ["services", "servicesOffered"], offered)
-            advance_save(from, lead, p, "equipment")
-            reply(equipment_qr(), ctx)
+            next = ApplicationForm.after_services(p)
+            advance_save(from, lead, p, next)
+            reply(form_reply(next, p), ctx)
 
           _ ->
-            reply({:multi, services_prompt(catalog, page), length(catalog)}, ctx)
+            reply(form_reply("services_offered", p), ctx)
         end
     end
   end
 
   defp equipment(from, lead, p, message, ctx) do
-    case Parse.equipment_choice(message) do
+    case ApplicationForm.equipment_choice(message) do
       nil ->
-        reply(equipment_qr(), ctx)
+        reply(form_reply("equipment", p), ctx)
 
-      n ->
-        opts = [
-          "Yes, I have all necessary equipment",
-          "I have some equipment",
-          "No, I need equipment provided"
-        ]
-
-        p = put_in(p, ["services", "equipmentStatus"], Enum.at(opts, n - 1))
+      {status, _label} ->
+        p = put_in(p, ["services", "equipmentStatus"], status)
         advance_save(from, lead, p, "availability_days")
-        reply({:multi, days_prompt(), 7}, ctx)
+        reply(form_reply("availability_days", p), ctx)
     end
   end
 
   defp availability_days(from, lead, p, message, cmd, ctx) do
-    days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
-
     cond do
       cmd == "SKIP" ->
         p = put_in(p, ["availability", "days"], [])
-        advance_save(from, lead, p, "hours_per_week")
-        reply({:menu, hours_prompt()}, ctx)
+        advance_save(from, lead, p, "work_areas")
+        reply(form_reply("work_areas", p), ctx)
 
       sel = Parse.parse_multi_select(message, 7) ->
-        p = put_in(p, ["availability", "days"], Enum.map(sel, &Enum.at(days, &1 - 1)))
-        advance_save(from, lead, p, "hours_per_week")
-        reply({:menu, hours_prompt()}, ctx)
+        p = put_in(p, ["availability", "days"], ApplicationForm.day_names(sel))
+        advance_save(from, lead, p, "work_areas")
+        reply(form_reply("work_areas", p), ctx)
 
       true ->
-        reply({:multi, days_prompt(), 7}, ctx)
+        reply(form_reply("availability_days", p), ctx)
     end
   end
 
@@ -865,16 +1169,17 @@ defmodule Mithril.WhatsApp.Recruitment.Conversation do
   end
 
   defp work_areas(from, lead, p, message, ctx) do
-    areas = work_area_list()
+    areas = ApplicationForm.work_areas()
 
     case Parse.parse_multi_select(message, length(areas)) do
       sel when is_list(sel) and sel != [] ->
-        p = put_in(p, ["availability", "workAreas"], Enum.map(sel, &Enum.at(areas, &1 - 1)))
-        advance_save(from, lead, p, "office_cleaning_skill")
-        reply(yes_no(@q_office), ctx)
+        p = put_in(p, ["availability", "workAreas"], ApplicationForm.work_area_names(sel))
+        next = ApplicationForm.after_work_areas(p)
+        advance_save(from, lead, p, next)
+        reply(form_reply(next, p), ctx)
 
       _ ->
-        reply({:multi, work_areas_prompt(), length(areas)}, ctx)
+        reply(form_reply("work_areas", p), ctx)
     end
   end
 
@@ -1094,6 +1399,13 @@ defmodule Mithril.WhatsApp.Recruitment.Conversation do
   end
 
   defp prompt(lead, ctx) do
+    case ApplicationForm.continue_prompt(lead.current_step, lead.payload) do
+      nil -> legacy_prompt(lead, ctx)
+      _ -> reply(form_reply(lead.current_step, lead.payload), ctx)
+    end
+  end
+
+  defp legacy_prompt(lead, ctx) do
     p = lead.payload
 
     case lead.current_step do
@@ -1405,11 +1717,11 @@ defmodule Mithril.WhatsApp.Recruitment.Conversation do
   defp welcome(prefix \\ "") do
     body =
       if(prefix == "", do: "", else: prefix <> "\n\n") <>
-        "Hi 👋 Welcome to Instaclean cleaner recruitment.\n\nYou can complete the first part right here on WhatsApp.\n\nTap Apply to start.\nTap Website only if you prefer to continue in your browser."
+        "Hi 👋 Welcome to the Instaclean worker application.\n\nYou can complete it right here on WhatsApp.\n\nTap Apply to start.\nTap Website only if you prefer to continue in your browser."
 
     fallback =
       if(prefix == "", do: "", else: prefix <> "\n\n") <>
-        "Hi 👋 Welcome to Instaclean cleaner recruitment.\n\nYou can complete the first part right here on WhatsApp.\n\nReply APPLY to start.\nReply HELP if you need help.\nReply WEB only if you prefer to continue in your browser."
+        "Hi 👋 Welcome to the Instaclean worker application.\n\nYou can complete it right here on WhatsApp.\n\nReply APPLY to start.\nReply HELP if you need help.\nReply WEB only if you prefer to continue in your browser."
 
     quick(
       :welcome,
@@ -1454,10 +1766,10 @@ defmodule Mithril.WhatsApp.Recruitment.Conversation do
     )
   end
 
-  defp equipment_qr do
+  defp equipment_qr(question \\ @q_equipment) do
     quick(
       :equipment,
-      @q_equipment,
+      question,
       [
         %{id: "1", title: "All equipment"},
         %{id: "2", title: "Some"},
@@ -1471,15 +1783,7 @@ defmodule Mithril.WhatsApp.Recruitment.Conversation do
     {:quick, %{template: template, message: message, buttons: buttons, fallback: fallback}}
   end
 
-  defp city_prompt do
-    lines =
-      Payload.areas()
-      |> Enum.with_index(1)
-      |> Enum.map(fn {area, i} -> "#{i}. #{area}" end)
-      |> Enum.join("\n")
-
-    "Which city or area are you in?\n\nReply with a number:\n#{lines}"
-  end
+  defp city_prompt, do: form_text("personal_city_area", %{})
 
   defp years_prompt,
     do:
@@ -1495,15 +1799,6 @@ defmodule Mithril.WhatsApp.Recruitment.Conversation do
   defp client_desc_prompt,
     do:
       "How would clients describe you?\n1. Reliable and punctual\n2. Friendly and respectful\n3. Thorough and detail-oriented\n4. Professional and trustworthy\n5. Fast and efficient"
-
-  defp client_desc_opts,
-    do: [
-      "Reliable and punctual",
-      "Friendly and respectful",
-      "Thorough and detail-oriented",
-      "Professional and trustworthy",
-      "Fast and efficient"
-    ]
 
   defp spec_prompt,
     do:
@@ -1611,8 +1906,10 @@ defmodule Mithril.WhatsApp.Recruitment.Conversation do
       end
 
     pi = p["personalInfo"] || %{}
+    roles = ApplicationForm.role_labels(p) |> Enum.join(", ")
+    roles = if roles == "", do: "—", else: roles
 
-    "Review your application:\n\nName: #{pi["firstName"]} #{pi["lastName"]}\nPhone: #{mask(pi["phone"])}\nArea: #{pi["city"]}\nExperience: #{exp}\nServices: #{svc}\nWork areas: #{areas}\n\nReply SUBMIT to save your draft.\nReply BACK to edit the previous step.\nReply RESTART to start over.\nReply SIGNUP for phone sign-in on the web, or WEB to open the site."
+    "Review your application:\n\nName: #{pi["firstName"]} #{pi["lastName"]}\nPhone: #{mask(pi["phone"])}\nArea: #{pi["city"]}\nWork: #{roles}\nExperience: #{exp}\nServices: #{svc}\nWork areas: #{areas}\n\nReply SUBMIT to save your draft.\nReply BACK to edit the previous step.\nReply RESTART to start over.\nReply SIGNUP for phone sign-in on the web, or WEB to open the site."
   end
 
   defp submitted_message(sign_in) do

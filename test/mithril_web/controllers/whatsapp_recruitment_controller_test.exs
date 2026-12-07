@@ -30,7 +30,7 @@ defmodule MithrilWeb.WhatsAppRecruitmentControllerTest do
     assert conn.resp_headers
            |> Enum.any?(fn {k, v} -> k == "content-type" and String.contains?(v, "xml") end)
 
-    assert conn.resp_body =~ "What is your email address?"
+    assert conn.resp_body =~ "What is your first name?"
   end
 
   test "POST APPLY also works on the Edge Function alias path" do
