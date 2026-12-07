@@ -85,6 +85,9 @@ defmodule MithrilWeb.Router do
   scope "/", MithrilWeb do
     pipe_through :whatsapp
 
+    get "/webhooks/meta/messenger", MessengerWebhookController, :verify
+    post "/webhooks/meta/messenger", MessengerWebhookController, :receive
+
     post "/webhooks/twilio/payment-status/:token", DirectPaymentStatusController, :update
     post "/voice/booking-call", VoiceBookingCallWebhookController, :inbound
 
@@ -292,6 +295,9 @@ defmodule MithrilWeb.Router do
     post "/admin/notification-broadcast", DirectAdminNotificationsController, :broadcast
     post "/admin/notifications", DirectAdminNotificationsController, :create
     get "/admin/twilio/messages", DirectAdminTwilioController, :messages
+    get "/admin/messenger/threads", DirectAdminMessengerController, :index
+    get "/admin/messenger/messages", DirectAdminMessengerController, :messages
+    post "/admin/messenger/send", DirectAdminMessengerController, :send
     get "/admin/whatsapp/threads", DirectAdminWhatsAppController, :index
     get "/admin/whatsapp/messages", DirectAdminWhatsAppController, :messages
     post "/admin/whatsapp/send", DirectAdminWhatsAppController, :send

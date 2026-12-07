@@ -26,5 +26,9 @@ defmodule MithrilWeb.CacheBodyReader do
     update_in(conn.assigns[:raw_body], &[body | &1 || []])
   end
 
+  defp maybe_cache(%Plug.Conn{path_info: ["webhooks", "meta", "messenger"]} = conn, body) do
+    update_in(conn.assigns[:raw_body], &[body | &1 || []])
+  end
+
   defp maybe_cache(conn, _body), do: conn
 end
