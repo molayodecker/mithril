@@ -23,15 +23,33 @@ defmodule Mithril.WhatsApp.RecruitmentTest do
     assert lead.current_step == "personal_first_name"
   end
 
-  test "ignores the customer-support WhatsApp line" do
-    params =
-      signed_params("APPLY")
-      |> Map.put("To", "whatsapp:+233559100642")
+  test "customer replies on the support line do not get a recruitment reply" do
+    previous_admin_from = Application.get_env(:mithril, :twilio_whatsapp_admin_from)
+    Application.put_env(:mithril, :twilio_whatsapp_admin_from, "+233559100642")
 
-    {:ok, xml} = Recruitment.handle_webhook(params, sign(params))
+    on_exit(fn ->
+      if is_nil(previous_admin_from) do
+        Application.delete_env(:mithril, :twilio_whatsapp_admin_from)
+      else
+        Application.put_env(:mithril, :twilio_whatsapp_admin_from, previous_admin_from)
+      end
+    end)
 
-    assert xml =~ "customer support"
-    refute xml =~ "What is your email address?"
+    for body <- ["Approved", "APPLY"] do
+      params =
+        signed_params(body)
+        |> Map.put("To", "whatsapp:+233559100642")
+
+      {:ok, xml} = Recruitment.handle_webhook(params, sign(params))
+
+      assert xml == ~s(<?xml version="1.0" encoding="UTF-8"?><Response></Response>)
+      refute xml =~ "customer support"
+      refute xml =~ "join-as-cleaner"
+      refute xml =~ "Reply WEB anytime"
+    end
+
+    state = Agent.get(Leads.Memory, & &1)
+    refute Map.has_key?(state.by_phone, "+233555000111")
   end
 
   test "a driver skips the cleaner experience question and is asked for a guarantor" do
