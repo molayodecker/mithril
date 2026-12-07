@@ -10,6 +10,7 @@ defmodule Mithril.WhatsApp.Recruitment.Conversation do
   alias Mithril.WhatsApp.Recruitment.Parse
   alias Mithril.WhatsApp.Recruitment.Payload
   alias Mithril.WhatsApp.Recruitment.Rosie
+  alias Mithril.WhatsApp.Recruitment.Twiml
 
   @q_prior "Have you worked as a cleaner before?"
   @q_ref2 "Add a second guarantor?"
@@ -33,12 +34,10 @@ defmodule Mithril.WhatsApp.Recruitment.Conversation do
     {lat, lng} = coords(params)
 
     cond do
+      # Inbound support-line messages are already stored for staff. An automatic
+      # reply here would send the recruitment script to customers.
       business != "" and DirectAdminWhatsApp.admin_destination?(business) ->
-        reply(
-          {:text,
-           "This WhatsApp line is for customer support. Visit tryinstaclean.com/join-as-cleaner to apply as a Worker."},
-          ctx
-        )
+        Twiml.xml(:empty)
 
       from == "" ->
         reply({:text, "We could not identify your phone number. Please try again."}, ctx)
