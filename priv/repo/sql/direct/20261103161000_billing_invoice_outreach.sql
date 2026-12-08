@@ -33,20 +33,33 @@ END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS admin_billing_invoices_public_token_idx
   ON public.admin_billing_invoices (public_token);
 
--- Preserve the exact commercial terms the client approved. Address and delivery
--- metadata remain editable without altering the approved consideration.
+-- A change to the commercial terms withdraws the previous approval. Address and
+-- delivery metadata can still be edited without asking the client to approve again.
 CREATE OR REPLACE FUNCTION public.prevent_approved_billing_invoice_terms_change()
 RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  IF OLD.approval_status = 'approved'
-     AND (OLD.issued_on, OLD.bill_to_name, OLD.project, OLD.lines,
+  IF (OLD.issued_on, OLD.bill_to_name, OLD.project, OLD.lines,
           OLD.adjustment_minor, OLD.subtotal_minor, OLD.total_minor,
           OLD.currency, OLD.notes, OLD.signatory_role)
          IS DISTINCT FROM
          (NEW.issued_on, NEW.bill_to_name, NEW.project, NEW.lines,
           NEW.adjustment_minor, NEW.subtotal_minor, NEW.total_minor,
           NEW.currency, NEW.notes, NEW.signatory_role) THEN
-    RAISE EXCEPTION 'approved_invoice_immutable';
+    IF OLD.approval_status = 'approved' THEN
+      NEW.approval_status := CASE
+        WHEN OLD.invoice_sent_at IS NULL THEN 'draft'
+        ELSE 'awaiting_approval'
+      END;
+      NEW.approval_note := NULL;
+      NEW.approved_at := NULL;
+    END IF;
+
+    IF OLD.approval_status = 'approved'
+       OR OLD.team_sent_at IS NOT NULL OR OLD.team_sending_at IS NOT NULL THEN
+      NEW.proposed_workers := '[]'::jsonb;
+      NEW.team_sent_at := NULL;
+      NEW.team_sent_channel := NULL;
+    END IF;
   END IF;
   RETURN NEW;
 END;
