@@ -272,23 +272,14 @@ defmodule Mithril.DirectAdminBillingOutreach do
   defp mark_sent(invoice_id, channel, purpose) do
     {at_column, channel_column} = sent_columns(purpose)
 
-    status_sql =
-      if purpose == "invoice" do
-        """
-        , approval_status = CASE
-            WHEN approval_status = 'approved' THEN approval_status
-            ELSE 'awaiting_approval'
-          END,
-          approval_note = CASE
-            WHEN approval_status = 'approved' THEN approval_note
-            ELSE NULL
-          END
-        """
+    status_sql = status_sql(purpose)
+
+    team_sql =
+      if purpose == "team" do
+        ", team_sending_at = NULL"
       else
         ""
       end
-
-    team_sql = if purpose == "team", do: ", team_sending_at = NULL", else: ""
 
     case Repo.query(
            """
@@ -302,6 +293,29 @@ defmodule Mithril.DirectAdminBillingOutreach do
       {:error, error} -> database_error(error)
     end
   end
+
+  defp status_sql("invoice") do
+    """
+    , approval_status = CASE
+        WHEN approval_status = 'approved' THEN approval_status
+        ELSE 'awaiting_approval'
+      END,
+      approval_note = CASE
+        WHEN approval_status = 'approved' THEN approval_note
+        ELSE NULL
+      END
+    """
+  end
+
+  defp status_sql("approval") do
+    """
+    , approval_status = 'awaiting_approval',
+      approval_note = NULL,
+      approved_at = NULL
+    """
+  end
+
+  defp status_sql(_), do: ""
 
   defp sent_columns("invoice"), do: {"invoice_sent_at", "invoice_sent_channel"}
   defp sent_columns("approval"), do: {"approval_requested_at", "approval_requested_channel"}

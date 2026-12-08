@@ -33,8 +33,8 @@ END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS admin_billing_invoices_public_token_idx
   ON public.admin_billing_invoices (public_token);
 
--- Preserve the exact commercial terms the client approved. Address and delivery
--- metadata remain editable without altering the approved consideration.
+-- A change to the commercial terms withdraws the previous approval. Address and
+-- delivery metadata can still be edited without asking the client to approve again.
 CREATE OR REPLACE FUNCTION public.prevent_approved_billing_invoice_terms_change()
 RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -46,7 +46,12 @@ BEGIN
          (NEW.issued_on, NEW.bill_to_name, NEW.project, NEW.lines,
           NEW.adjustment_minor, NEW.subtotal_minor, NEW.total_minor,
           NEW.currency, NEW.notes, NEW.signatory_role) THEN
-    RAISE EXCEPTION 'approved_invoice_immutable';
+    NEW.approval_status := CASE
+      WHEN OLD.invoice_sent_at IS NULL THEN 'draft'
+      ELSE 'awaiting_approval'
+    END;
+    NEW.approval_note := NULL;
+    NEW.approved_at := NULL;
   END IF;
   RETURN NEW;
 END;

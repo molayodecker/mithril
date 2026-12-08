@@ -41,14 +41,23 @@ defmodule Mithril.DirectAdminBillingOutreachTest do
     assert approved["approvalNote"] == nil
 
     assert {:error, :already_approved} =
+             DirectAdminBillingOutreach.decide(saved["publicToken"], %{"decision" => "approve"})
+
+    assert {:ok, revised} =
              DirectAdminBilling.upsert_invoice(
                admin_id,
                invoice_id,
                Map.put(invoice(), "project", "Different service")
              )
 
-    assert {:error, :already_approved} =
+    assert revised["project"] == "Different service"
+    assert revised["approvalStatus"] == "awaiting_approval"
+    assert revised["approvedAt"] == nil
+
+    assert {:ok, approved_again} =
              DirectAdminBillingOutreach.decide(saved["publicToken"], %{"decision" => "approve"})
+
+    assert approved_again["approvalStatus"] == "approved"
 
     assert {:error, :location_not_requested} =
              DirectAdminBillingOutreach.share_location(saved["publicToken"], %{
@@ -67,6 +76,49 @@ defmodule Mithril.DirectAdminBillingOutreachTest do
 
     assert located["serviceAddress"] == "14 Jungle Road, East Legon"
     assert located["billToAddress"] == nil
+  end
+
+  test "asking for approval again reopens an approved invoice" do
+    previous_key = Application.get_env(:mithril, :resend_api_key)
+    previous_req = Application.get_env(:mithril, :resend_req_options)
+
+    on_exit(fn ->
+      restore_env(:resend_api_key, previous_key)
+      restore_env(:resend_req_options, previous_req)
+    end)
+
+    Application.put_env(:mithril, :resend_api_key, "re_test")
+
+    Application.put_env(:mithril, :resend_req_options,
+      plug: {Req.Test, Mithril.DirectAdminBillingOutreach}
+    )
+
+    Req.Test.stub(Mithril.DirectAdminBillingOutreach, fn conn ->
+      Req.Test.json(conn, %{id: "email_1"})
+    end)
+
+    admin_id = Fixtures.insert_user!("admin")
+    invoice_id = Ecto.UUID.generate()
+    assert {:ok, saved} = DirectAdminBilling.upsert_invoice(admin_id, invoice_id, invoice())
+    mark_sent!(invoice_id)
+
+    assert {:ok, _} =
+             DirectAdminBillingOutreach.decide(saved["publicToken"], %{"decision" => "approve"})
+
+    assert {:ok, asked} =
+             DirectAdminBillingOutreach.send(admin_id, invoice_id, %{
+               "channel" => "email",
+               "purpose" => "approval"
+             })
+
+    assert asked["approvalStatus"] == "awaiting_approval"
+    assert asked["approvedAt"] == nil
+    assert asked["approvalRequestedChannel"] == "email"
+
+    assert {:ok, approved} =
+             DirectAdminBillingOutreach.decide(saved["publicToken"], %{"decision" => "approve"})
+
+    assert approved["approvalStatus"] == "approved"
   end
 
   test "the proposed team is saved and can be sent only after approval" do
