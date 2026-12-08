@@ -33,7 +33,7 @@ defmodule Mithril.DirectAdminBillingOutreach do
          {:ok, claimed} <- claim_delivery(invoice, purpose) do
       result =
         with :ok <- deliver(admin_uid, claimed, channel, purpose),
-             {:ok, updated} <- mark_sent(claimed["id"], channel, purpose) do
+             {:ok, updated} <- mark_sent(claimed, channel, purpose) do
           {:ok, Map.merge(updated, %{"sent" => true, "channel" => channel, "purpose" => purpose})}
         end
 
@@ -269,53 +269,55 @@ defmodule Mithril.DirectAdminBillingOutreach do
 
   defp deliver(_, _, _, _), do: {:error, :invalid_request}
 
-  defp mark_sent(invoice_id, channel, purpose) do
+  defp mark_sent(invoice, channel, purpose) do
     {at_column, channel_column} = sent_columns(purpose)
+    {status_sql, snapshot} = approval_reset(invoice, purpose)
 
-    status_sql = status_sql(purpose)
-
-    team_sql =
+    {team_sql, condition} =
       if purpose == "team" do
-        ", team_sending_at = NULL"
+        {", team_sending_at = NULL",
+         "AND approval_status = 'approved' AND jsonb_array_length(proposed_workers) > 0"}
       else
-        ""
+        {"", ""}
       end
 
     case Repo.query(
            """
            UPDATE public.admin_billing_invoices
            SET #{at_column} = now(), #{channel_column} = $2#{status_sql}#{team_sql}, updated_at = now()
-           WHERE id = $1::uuid
+           WHERE id = $1::uuid #{condition}
            """,
-           [dump!(invoice_id), channel]
+           [dump!(invoice["id"]), channel | snapshot]
          ) do
-      {:ok, _} -> DirectAdminBilling.fetch_invoice(invoice_id)
+      {:ok, %{num_rows: 1}} -> DirectAdminBilling.fetch_invoice(invoice["id"])
+      {:ok, _} -> {:error, :team_not_ready}
       {:error, error} -> database_error(error)
     end
   end
 
-  defp status_sql("invoice") do
+  defp approval_reset(%{"approvalStatus" => "approved"}, "invoice"), do: {"", []}
+
+  defp approval_reset(invoice, purpose) when purpose in ["approval", "invoice"] do
+    # Delivery can outlast a decision or an invoice edit. Only reopen the state
+    # that the sender saw, while always recording successful delivery.
+    same_snapshot = """
+    updated_at = $3::text::timestamptz
+    AND approval_status = $4
+    AND approval_note IS NOT DISTINCT FROM $5
+    AND approved_at IS NOT DISTINCT FROM $6::text::timestamptz
     """
-    , approval_status = CASE
-        WHEN approval_status = 'approved' THEN approval_status
-        ELSE 'awaiting_approval'
-      END,
-      approval_note = CASE
-        WHEN approval_status = 'approved' THEN approval_note
-        ELSE NULL
-      END
+
+    sql = """
+    , approval_status = CASE WHEN #{same_snapshot} THEN 'awaiting_approval' ELSE approval_status END,
+      approval_note = CASE WHEN #{same_snapshot} THEN NULL ELSE approval_note END,
+      approved_at = CASE WHEN #{same_snapshot} THEN NULL ELSE approved_at END
     """
+
+    {sql,
+     [invoice["updatedAt"], invoice["approvalStatus"], invoice["approvalNote"], invoice["approvedAt"]]}
   end
 
-  defp status_sql("approval") do
-    """
-    , approval_status = 'awaiting_approval',
-      approval_note = NULL,
-      approved_at = NULL
-    """
-  end
-
-  defp status_sql(_), do: ""
+  defp approval_reset(_, _), do: {"", []}
 
   defp sent_columns("invoice"), do: {"invoice_sent_at", "invoice_sent_channel"}
   defp sent_columns("approval"), do: {"approval_requested_at", "approval_requested_channel"}
