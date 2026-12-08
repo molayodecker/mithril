@@ -82,6 +82,7 @@ defmodule Mithril.Auth do
   def oauth(provider, token, opts)
       when provider in ["google", "facebook", "apple"] and is_binary(token) and is_list(opts) do
     with {:ok, identity} <- verify_oauth(provider, token, opts),
+         identity = apply_client_apple_name(identity, opts),
          {:ok, account} <- find_or_create_oauth_account(identity),
          {:ok, tokens} <- issue_session(account) do
       {:ok, tokens}
@@ -2373,6 +2374,53 @@ defmodule Mithril.Auth do
         {:ok, _} -> :ok
         {:error, error} -> unique_or_database_error(error)
       end
+    end
+  end
+
+  # Apple's identity token includes the email, not the name. The name is returned
+  # once by Authentication Services and must be stored on this first sign-in.
+  defp apply_client_apple_name(%{provider: "apple"} = identity, opts) do
+    given = oauth_person_name(Keyword.get(opts, :given_name))
+    family = oauth_person_name(Keyword.get(opts, :family_name))
+    full = oauth_person_name(Keyword.get(opts, :name)) || joined_apple_name(given, family)
+
+    identity
+    |> put_apple_name(:given_name, given)
+    |> put_apple_name(:family_name, family)
+    |> put_apple_name(:name, full)
+  end
+
+  defp apply_client_apple_name(identity, _opts), do: identity
+
+  defp put_apple_name(identity, key, value) when is_binary(value) do
+    case Map.get(identity, key) do
+      existing when is_binary(existing) and existing != "" -> identity
+      _other -> Map.put(identity, key, value)
+    end
+  end
+
+  defp put_apple_name(identity, _key, _value), do: identity
+
+  defp joined_apple_name(given, family) do
+    [given, family]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join(" ")
+    |> oauth_person_name()
+  end
+
+  defp oauth_person_name(value) do
+    case blank_to_nil(value) do
+      nil ->
+        nil
+
+      name ->
+        cleaned =
+          name
+          |> String.replace(~r/[[:cntrl:]]/u, "")
+          |> String.trim()
+          |> String.slice(0, 80)
+
+        blank_to_nil(cleaned)
     end
   end
 
