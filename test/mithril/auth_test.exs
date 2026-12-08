@@ -1179,6 +1179,46 @@ defmodule Mithril.AuthTest do
     assert session.user.email == "facebook@example.com"
   end
 
+  test "apple oauth stores the name Authentication Services returns on first sign-in" do
+    issued =
+      Mithril.Auth.AppleIdentityToken.issue(raw_nonce: "33333333-3333-3333-3333-333333333333")
+
+    Application.put_env(:mithril, :test_apple_jwks, issued.jwks)
+    on_exit(fn -> Application.delete_env(:mithril, :test_apple_jwks) end)
+
+    response =
+      post(build_conn(), "/auth/oauth/apple", %{
+        "id_token" => issued.token,
+        "token" => issued.token,
+        "nonce" => issued.raw_nonce,
+        "given_name" => "Ama",
+        "family_name" => "Mensah"
+      })
+
+    body = json_response(response, 200)
+    assert body["user"]["name"] == "Ama Mensah"
+    assert body["user"]["email"] == "apple@example.com"
+
+    [[firstname, lastname, fullname]] =
+      Repo.query!(
+        "SELECT firstname, lastname, fullname FROM public.profiles WHERE id = $1::uuid",
+        [dump_uuid(body["user"]["id"])]
+      ).rows
+
+    assert firstname == "Ama"
+    assert lastname == "Mensah"
+    assert fullname == "Ama Mensah"
+
+    repeat =
+      post(build_conn(), "/auth/oauth/apple", %{
+        "id_token" => issued.token,
+        "token" => issued.token,
+        "nonce" => issued.raw_nonce
+      })
+
+    assert json_response(repeat, 200)["user"]["name"] == "Ama Mensah"
+  end
+
   test "apple oauth issues a session from the identity token and raw nonce" do
     issued =
       Mithril.Auth.AppleIdentityToken.issue(raw_nonce: "22222222-2222-2222-2222-222222222222")

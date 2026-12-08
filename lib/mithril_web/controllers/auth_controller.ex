@@ -37,7 +37,7 @@ defmodule MithrilWeb.AuthController do
         Map.get(params, "access_token") ||
         Map.get(params, "token")
 
-    respond(conn, Auth.oauth(provider, token, nonce: string_param(params, "nonce")))
+    respond(conn, Auth.oauth(provider, token, oauth_opts(provider, params)))
   end
 
   def refresh(conn, params) do
@@ -210,6 +210,19 @@ defmodule MithrilWeb.AuthController do
   defp error_response(:database_unavailable), do: {503, "database_unavailable"}
   defp error_response(reason) when is_atom(reason), do: {422, Atom.to_string(reason)}
   defp error_response(_reason), do: {500, "internal_error"}
+
+  defp oauth_opts("apple", params) do
+    [
+      nonce: string_param(params, "nonce"),
+      given_name: string_param(params, "given_name"),
+      family_name: string_param(params, "family_name"),
+      name: string_param(params, "name")
+    ]
+  end
+
+  defp oauth_opts(_provider, params) do
+    [nonce: string_param(params, "nonce")]
+  end
 
   defp string_param(params, key) do
     case Map.get(params, key) do
