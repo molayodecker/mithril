@@ -314,7 +314,12 @@ defmodule Mithril.DirectAdminBillingOutreach do
     """
 
     {sql,
-     [invoice["updatedAt"], invoice["approvalStatus"], invoice["approvalNote"], invoice["approvedAt"]]}
+     [
+       invoice["updatedAt"],
+       invoice["approvalStatus"],
+       invoice["approvalNote"],
+       invoice["approvedAt"]
+     ]}
   end
 
   defp approval_reset(_, _), do: {"", []}
