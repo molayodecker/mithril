@@ -219,7 +219,7 @@ defmodule MithrilWeb.DirectAdminContractsController do
 
   operation(:remove_assignment,
     operation_id: "direct.removeAdminContractAssignment",
-    summary: "Remove a worker added by mistake when no payment or letter exists",
+    summary: "Remove a worker when no advance, payday, or invoice includes them",
     parameters: [
       id: [in: :path, schema: %Schema{type: :string, format: :uuid}, required: true],
       assignment_id: [in: :path, schema: %Schema{type: :string, format: :uuid}, required: true]

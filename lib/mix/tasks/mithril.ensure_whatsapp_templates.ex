@@ -24,6 +24,7 @@ defmodule Mix.Tasks.Mithril.EnsureWhatsappTemplates do
   alias Mithril.WhatsApp.PaymentTemplate
   alias Mithril.WhatsApp.SessionFollowUpTemplate
   alias Mithril.WhatsApp.WorkerAddedTemplate
+  alias Mithril.WhatsApp.WorkerRemovedTemplate
 
   @impl Mix.Task
   def run(_args) do
@@ -37,6 +38,7 @@ defmodule Mix.Tasks.Mithril.EnsureWhatsappTemplates do
         {"invoice", InvoiceTemplate.ensure()},
         {"contract_letter", ContractLetterTemplate.ensure()},
         {"worker_added", WorkerAddedTemplate.ensure()},
+        {"worker_removed", WorkerRemovedTemplate.ensure()},
         {"account_completion", AccountCompletionTemplate.ensure()},
         {"google_review", GoogleReviewTemplate.ensure()},
         {"contract_worker_rating", ContractWorkerRatingTemplate.ensure()}

@@ -8,6 +8,7 @@ defmodule Mithril.DirectContractsTest do
   alias Mithril.Repo
   alias Mithril.WhatsApp.ContractLetterTemplate
   alias Mithril.WhatsApp.WorkerAddedTemplate
+  alias Mithril.WhatsApp.WorkerRemovedTemplate
 
   setup do
     Fixtures.checkout!()
@@ -312,6 +313,16 @@ defmodule Mithril.DirectContractsTest do
              "2" => "Househelp",
              "3" => "Kofi Mensah Holdings"
            }
+  end
+
+  test "the worker removed whatsapp template names the worker, role, and client" do
+    definition = WorkerRemovedTemplate.definition()
+
+    assert definition["friendly_name"] == "instaclean_worker_removed"
+    assert definition["types"]["twilio/text"]["body"] == WorkerRemovedTemplate.body()
+
+    assert WorkerRemovedTemplate.readable(" Rebecca\nDompreh ", "Househelp", "SPECTRA SV GROUP") ==
+             "Hello Rebecca Dompreh, Instaclean has taken you off SPECTRA SV GROUP. You were Househelp. Your Instaclean account stays."
   end
 
   test "a weekly advance credits the wallet, payday pays the remainder, and the loan book stays empty" do
@@ -1183,6 +1194,159 @@ defmodule Mithril.DirectContractsTest do
              DirectContracts.remove_assignment(admin_id, contract_id, again_id)
   end
 
+  test "an unsent engagement letter does not keep a worker on the contract" do
+    admin_id = Fixtures.insert_user!("admin")
+    worker_id = named_worker!("Rebecca Dompreh")
+
+    assert {:ok, %{"id" => contract_id}} =
+             DirectContracts.create(admin_id, %{
+               "name" => "SPECTRA SV GROUP",
+               "kind" => "company",
+               "monthlyFeeMinor" => 240_000
+             })
+
+    assert {:ok, %{"id" => assignment_id}} =
+             DirectContracts.add_assignment(admin_id, contract_id, %{
+               "workerId" => worker_id,
+               "roleLabel" => "Househelp",
+               "monthlyPayMinor" => 10_000,
+               "clientRateMinor" => 80_000
+             })
+
+    assert {:ok, _} = DirectContracts.save_letter(admin_id, contract_id)
+
+    assert Repo.query!(
+             "SELECT count(*) FROM public.direct_contract_worker_letters WHERE assignment_id = $1",
+             [Ecto.UUID.dump!(assignment_id)]
+           ).rows == [[1]]
+
+    previous_key = Application.get_env(:mithril, :resend_api_key)
+    Application.put_env(:mithril, :resend_api_key, "")
+
+    on_exit(fn ->
+      restore_env(:resend_api_key, previous_key)
+    end)
+
+    assert {:ok, %{"id" => ^assignment_id, "notified" => false}} =
+             DirectContracts.remove_assignment(admin_id, contract_id, assignment_id)
+
+    assert Repo.query!(
+             "SELECT count(*) FROM public.direct_contract_assignments WHERE id = $1",
+             [Ecto.UUID.dump!(assignment_id)]
+           ).rows == [[0]]
+
+    assert Repo.query!(
+             "SELECT count(*) FROM public.direct_contract_worker_letters WHERE worker_id = $1",
+             [Ecto.UUID.dump!(worker_id)]
+           ).rows == [[0]]
+  end
+
+  test "a sent engagement letter is kept and the worker is told they were taken off" do
+    admin_id = Fixtures.insert_user!("admin")
+    worker_id = named_worker!("Rebecca Dompreh")
+
+    assert {:ok, %{"id" => contract_id}} =
+             DirectContracts.create(admin_id, %{
+               "name" => "SPECTRA SV GROUP",
+               "kind" => "company",
+               "email" => "accounts@spectra.test",
+               "monthlyFeeMinor" => 240_000
+             })
+
+    assert {:ok, %{"id" => assignment_id}} =
+             DirectContracts.add_assignment(admin_id, contract_id, %{
+               "workerId" => worker_id,
+               "roleLabel" => "Househelp",
+               "monthlyPayMinor" => 10_000,
+               "clientRateMinor" => 80_000
+             })
+
+    previous_key = Application.get_env(:mithril, :resend_api_key)
+    previous_options = Application.get_env(:mithril, :resend_req_options)
+    Application.put_env(:mithril, :resend_api_key, "re_test")
+    Application.put_env(:mithril, :resend_req_options, plug: {Req.Test, Mithril.DirectContracts})
+
+    on_exit(fn ->
+      restore_env(:resend_api_key, previous_key)
+      restore_env(:resend_req_options, previous_options)
+    end)
+
+    {:ok, sent_mail} = Agent.start_link(fn -> [] end)
+
+    Req.Test.stub(Mithril.DirectContracts, fn conn ->
+      {:ok, raw, conn} = Plug.Conn.read_body(conn)
+      Agent.update(sent_mail, fn bodies -> [Jason.decode!(raw) | bodies] end)
+      Req.Test.json(conn, %{"id" => "email_removed"})
+    end)
+
+    assert {:ok, %{"sent" => true}} =
+             DirectContracts.send_letter(admin_id, contract_id, %{"channel" => "email"})
+
+    [[token]] =
+      Repo.query!(
+        """
+        SELECT public_token
+        FROM public.direct_contract_worker_letters
+        WHERE assignment_id = $1 AND sent_at IS NOT NULL
+        """,
+        [Ecto.UUID.dump!(assignment_id)]
+      ).rows
+
+    assert {:ok, %{"id" => ^assignment_id, "notified" => true}} =
+             DirectContracts.remove_assignment(admin_id, contract_id, assignment_id)
+
+    assert Repo.query!(
+             "SELECT count(*) FROM public.direct_contract_assignments WHERE id = $1",
+             [Ecto.UUID.dump!(assignment_id)]
+           ).rows == [[0]]
+
+    assert Repo.query!(
+             "SELECT assignment_id FROM public.direct_contract_worker_letters WHERE public_token = $1",
+             [token]
+           ).rows == [[nil]]
+
+    assert {:ok, %{"active" => false, "workerName" => "Rebecca Dompreh"}} =
+             DirectContracts.public_worker_letter(token)
+
+    assert {:ok, %{"letters" => [%{"active" => false}]}} =
+             DirectContracts.list_for_customer(worker_id)
+
+    bodies = Agent.get(sent_mail, & &1)
+
+    assert Enum.any?(bodies, fn body ->
+             body["subject"] == "You have been taken off the SPECTRA SV GROUP contract"
+           end)
+
+    Application.put_env(:mithril, :resend_api_key, "")
+
+    assert {:ok, %{"id" => kept_id}} =
+             DirectContracts.add_assignment(admin_id, contract_id, %{
+               "workerId" => worker_id,
+               "roleLabel" => "Househelp",
+               "monthlyPayMinor" => 10_000,
+               "clientRateMinor" => 80_000
+             })
+
+    assert {:ok, _} = DirectContracts.save_letter(admin_id, contract_id)
+
+    Repo.query!(
+      """
+      UPDATE public.direct_contract_worker_letters
+      SET sent_at = now(), channel = 'email'
+      WHERE assignment_id = $1
+      """,
+      [Ecto.UUID.dump!(kept_id)]
+    )
+
+    assert {:error, :email_not_configured} =
+             DirectContracts.remove_assignment(admin_id, contract_id, kept_id)
+
+    assert Repo.query!(
+             "SELECT count(*) FROM public.direct_contract_assignments WHERE id = $1",
+             [Ecto.UUID.dump!(kept_id)]
+           ).rows == [[1]]
+  end
+
   test "a draft invoice line prevents removal with an actionable conflict" do
     admin_id = Fixtures.insert_user!("admin")
     worker_id = named_worker!("Draft Invoice Worker")
@@ -1896,7 +2060,14 @@ defmodule Mithril.DirectContractsTest do
     install_sql!("../../priv/repo/sql/direct/20261130210000_direct_office_letters.sql")
     install_sql!("../../priv/repo/sql/direct/20261103180000_direct_contract_signatures.sql")
     install_sql!("../../priv/repo/sql/direct/20261103160000_direct_contract_invoice_delivery.sql")
+
+    install_sql!(
+      "../../priv/repo/sql/direct/20261211150000_direct_contract_worker_letter_release.sql"
+    )
   end
+
+  defp restore_env(key, nil), do: Application.delete_env(:mithril, key)
+  defp restore_env(key, value), do: Application.put_env(:mithril, key, value)
 
   defp install_sql!(relative) do
     sql = File.read!(Path.expand(relative, __DIR__))
