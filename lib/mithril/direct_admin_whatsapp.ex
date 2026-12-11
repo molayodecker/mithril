@@ -292,7 +292,7 @@ defmodule Mithril.DirectAdminWhatsApp do
   end
 
   defp last_inbound_at(e164, from) do
-    case Repo.query(
+    case Repo.query_recoverable(
            """
            SELECT created_at
            FROM public.whatsapp_inbox_messages
@@ -314,7 +314,7 @@ defmodule Mithril.DirectAdminWhatsApp do
   end
 
   defp customer_first_name(e164) do
-    case Repo.query(
+    case Repo.query_recoverable(
            """
            SELECT split_part(
              COALESCE(NULLIF(btrim(p.fullname), ''), NULLIF(btrim(p.firstname), ''), 'there'),
@@ -368,6 +368,7 @@ defmodule Mithril.DirectAdminWhatsApp do
   defp audit_outbound(e164, body, admin_uid, from) do
     # The provider has accepted the message. Local inbox bookkeeping must not
     # turn that successful external side effect into a retryable send failure.
+    # The audit queries use savepoints when delivery joins a caller transaction.
     case resolve_user_id(e164) do
       {:ok, thread_user} ->
         case insert_outbound(e164, body, thread_user, admin_uid, from) do
@@ -453,7 +454,7 @@ defmodule Mithril.DirectAdminWhatsApp do
   defp coexistence_body(_), do: {:error, :invalid_request}
 
   defp insert_outbound(e164, body, thread_user, admin_uid, from) do
-    case Repo.query(
+    case Repo.query_recoverable(
            """
            INSERT INTO public.whatsapp_inbox_messages (
              direction, phone_e164, body, user_id, sent_by_user_id, business_phone_e164
@@ -485,7 +486,7 @@ defmodule Mithril.DirectAdminWhatsApp do
   end
 
   defp last_business(e164) do
-    case Repo.query(
+    case Repo.query_recoverable(
            """
            SELECT business_phone_e164
            FROM public.whatsapp_inbox_messages
@@ -521,7 +522,7 @@ defmodule Mithril.DirectAdminWhatsApp do
   defp resolve_user_id(e164) do
     variants = phone_variants(e164)
 
-    case Repo.query(
+    case Repo.query_recoverable(
            """
            SELECT id FROM public.users
            WHERE phone = ANY($1::text[])

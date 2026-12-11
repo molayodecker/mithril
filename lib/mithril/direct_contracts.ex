@@ -306,21 +306,22 @@ defmodule Mithril.DirectContracts do
   def remove_assignment(user_id, contract_id, assignment_id) do
     with :ok <- require_admin(user_id),
          {:ok, contract_uid} <- dump_uuid(contract_id),
-         {:ok, assignment_uid} <- dump_uuid(assignment_id),
-         {:ok, notice} <- removal_notice(contract_uid, assignment_uid) do
-      case removal_delivery(user_id, notice) do
-        {:error, reason} ->
-          {:error, reason}
+         {:ok, assignment_uid} <- dump_uuid(assignment_id) do
+      transact(fn ->
+        lock_contract_for_removal!(contract_uid)
+        lock_removable_assignment!(contract_uid, assignment_uid)
+        notice = removal_notice_row!(contract_uid, assignment_uid)
 
-        notified ->
-          case delete_removed_assignment(contract_uid, assignment_uid) do
-            {:ok, %{"id" => id}} ->
-              {:ok, %{"id" => id, "notified" => notified == :ok}}
+        # Stage the delete before delivery. Competing writes cannot commit
+        # against this assignment while delivery is underway, and a required
+        # notice failure rolls back the assignment and worker letter changes.
+        id = delete_removed_assignment!(contract_uid, assignment_uid)
 
-            other ->
-              other
-          end
-      end
+        case removal_delivery(user_id, notice) do
+          {:error, reason} -> Repo.rollback(reason)
+          notified -> %{"id" => id, "notified" => notified == :ok}
+        end
+      end)
     end
   end
 
@@ -3874,11 +3875,21 @@ defmodule Mithril.DirectContracts do
     fetch!(sql, params).rows |> hd() |> hd() |> int()
   end
 
-  defp removal_notice(contract_uid, assignment_uid) do
-    transact(fn ->
-      :ok = lock_removable_assignment!(contract_uid, assignment_uid)
-      removal_notice_row!(contract_uid, assignment_uid)
-    end)
+  defp lock_contract_for_removal!(contract_uid) do
+    case fetch!("SELECT id FROM public.direct_contracts WHERE id = $1 FOR UPDATE", [
+           contract_uid
+         ]).rows do
+      [] -> Repo.rollback(:assignment_not_found)
+      [_] -> :ok
+    end
+
+    if relation?("public.direct_contract_letters") and
+         fetch!(
+           "SELECT 1 FROM public.direct_contract_letters WHERE contract_id = $1 AND sending_at IS NOT NULL",
+           [contract_uid]
+         ).rows != [] do
+      Repo.rollback(:letter_in_progress)
+    end
   end
 
   defp removal_delivery(_user_id, %{letters: 0}), do: :skipped
@@ -3940,46 +3951,53 @@ defmodule Mithril.DirectContracts do
     end
   end
 
-  defp delete_removed_assignment(contract_uid, assignment_uid) do
-    transact(fn ->
-      :ok = lock_removable_assignment!(contract_uid, assignment_uid)
+  defp delete_removed_assignment!(contract_uid, assignment_uid) do
+    if relation?("public.direct_contract_worker_letters") do
+      fetch!(
+        """
+        DELETE FROM public.direct_contract_worker_letters
+        WHERE assignment_id = $1 AND sent_at IS NULL
+        """,
+        [assignment_uid]
+      )
+    end
 
-      if relation?("public.direct_contract_worker_letters") do
-        fetch!(
-          """
-          DELETE FROM public.direct_contract_worker_letters
-          WHERE assignment_id = $1 AND sent_at IS NULL
-          """,
-          [assignment_uid]
-        )
-      end
+    %{rows: [[id]]} =
+      fetch!(
+        """
+        DELETE FROM public.direct_contract_assignments
+        WHERE id = $2 AND contract_id = $1
+        RETURNING id::text
+        """,
+        [contract_uid, assignment_uid]
+      )
 
-      case fetch!(
-             """
-             DELETE FROM public.direct_contract_assignments
-             WHERE id = $2 AND contract_id = $1
-             RETURNING id::text
-             """,
-             [contract_uid, assignment_uid]
-           ).rows do
-        [[id]] -> %{"id" => id}
-        [] -> Repo.rollback(:assignment_not_found)
-      end
-    end)
+    id
   end
 
   defp lock_removable_assignment!(contract_uid, assignment_uid) do
-    case fetch!(
+    # Advance payouts lock the assignment before the contract. Fail fast if
+    # one has the assignment lock so neither transaction waits on the other.
+    case Repo.query(
            """
            SELECT id
            FROM public.direct_contract_assignments
            WHERE id = $2 AND contract_id = $1
-           FOR UPDATE
+           FOR UPDATE NOWAIT
            """,
            [contract_uid, assignment_uid]
-         ).rows do
-      [] -> Repo.rollback(:assignment_not_found)
-      [_] -> :ok
+         ) do
+      {:ok, %{rows: []}} ->
+        Repo.rollback(:assignment_not_found)
+
+      {:ok, %{rows: [_]}} ->
+        :ok
+
+      {:error, %Postgrex.Error{postgres: %{code: :lock_not_available}}} ->
+        Repo.rollback(:assignment_busy)
+
+      {:error, error} ->
+        Repo.rollback(error)
     end
 
     if assignment_count(

@@ -67,9 +67,14 @@ defmodule Mithril.WhatsApp.WorkerRemovedTemplate do
          variables <-
            variables(%{"workerName" => name, "roleLabel" => role, "clientName" => client}) do
       case DirectAdminWhatsApp.deliver_content_as_staff(admin_uid, params, sid, variables) do
-        {:ok, _} -> :ok
-        {:error, :template_rejected} -> session(admin_uid, params)
-        {:error, reason} -> {:error, reason}
+        {:ok, _} ->
+          :ok
+
+        {:error, reason} when reason in [:template_rejected, :session_template_unavailable] ->
+          session(admin_uid, params)
+
+        {:error, reason} ->
+          {:error, reason}
       end
     else
       _ -> session(admin_uid, params)

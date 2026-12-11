@@ -50,7 +50,7 @@ defmodule Mithril.WhatsApp.ContentTemplate do
 
   defp mark_submitted(name, sid) do
     if table?("public.whatsapp_content_templates") do
-      case Repo.query(
+      case Repo.query_recoverable(
              """
              UPDATE public.whatsapp_content_templates
              SET approval_status = 'submitted', updated_at = now()
@@ -86,7 +86,7 @@ defmodule Mithril.WhatsApp.ContentTemplate do
 
   defp stored_template(name) do
     if table?("public.whatsapp_content_templates") do
-      case Repo.query(
+      case Repo.query_recoverable(
              "SELECT content_sid, approval_status FROM public.whatsapp_content_templates WHERE name = $1",
              [name]
            ) do
@@ -100,7 +100,7 @@ defmodule Mithril.WhatsApp.ContentTemplate do
 
   defp store_sid(name, sid) do
     if table?("public.whatsapp_content_templates") do
-      case Repo.query(
+      case Repo.query_recoverable(
              """
              INSERT INTO public.whatsapp_content_templates (name, content_sid, approval_status)
              VALUES ($1, $2, 'created')
@@ -119,7 +119,7 @@ defmodule Mithril.WhatsApp.ContentTemplate do
   end
 
   defp table?(name) do
-    case Repo.query("SELECT to_regclass($1)::text", [name]) do
+    case Repo.query_recoverable("SELECT to_regclass($1)::text", [name]) do
       {:ok, %{rows: [[value]]}} when is_binary(value) and value != "" -> true
       _ -> false
     end

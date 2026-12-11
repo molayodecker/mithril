@@ -1220,6 +1220,24 @@ defmodule Mithril.DirectContractsTest do
              [Ecto.UUID.dump!(assignment_id)]
            ).rows == [[1]]
 
+    Repo.query!(
+      "UPDATE public.direct_contract_letters SET sending_at = now() WHERE contract_id = $1",
+      [Ecto.UUID.dump!(contract_id)]
+    )
+
+    assert {:error, :letter_in_progress} =
+             DirectContracts.remove_assignment(admin_id, contract_id, assignment_id)
+
+    assert Repo.query!(
+             "SELECT count(*) FROM public.direct_contract_worker_letters WHERE assignment_id = $1",
+             [Ecto.UUID.dump!(assignment_id)]
+           ).rows == [[1]]
+
+    Repo.query!(
+      "UPDATE public.direct_contract_letters SET sending_at = NULL WHERE contract_id = $1",
+      [Ecto.UUID.dump!(contract_id)]
+    )
+
     previous_key = Application.get_env(:mithril, :resend_api_key)
     Application.put_env(:mithril, :resend_api_key, "")
 
@@ -1275,7 +1293,16 @@ defmodule Mithril.DirectContractsTest do
 
     Req.Test.stub(Mithril.DirectContracts, fn conn ->
       {:ok, raw, conn} = Plug.Conn.read_body(conn)
-      Agent.update(sent_mail, fn bodies -> [Jason.decode!(raw) | bodies] end)
+      body = Jason.decode!(raw)
+
+      if body["subject"] == "You have been taken off the SPECTRA SV GROUP contract" do
+        assert Repo.query!(
+                 "SELECT count(*) FROM public.direct_contract_assignments WHERE id = $1",
+                 [Ecto.UUID.dump!(assignment_id)]
+               ).rows == [[0]]
+      end
+
+      Agent.update(sent_mail, fn bodies -> [body | bodies] end)
       Req.Test.json(conn, %{"id" => "email_removed"})
     end)
 

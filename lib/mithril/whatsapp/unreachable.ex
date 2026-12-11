@@ -10,7 +10,7 @@ defmodule Mithril.WhatsApp.Unreachable do
   @code_strings ["63003", "63024"]
 
   def unreachable?(phone) when is_binary(phone) do
-    case Repo.query(
+    case Repo.query_recoverable(
            "SELECT 1 FROM public.whatsapp_unreachable_numbers WHERE phone_e164 = $1",
            [phone]
          ) do
@@ -54,7 +54,7 @@ defmodule Mithril.WhatsApp.Unreachable do
   def phone(_), do: :error
 
   defp record(phone, twilio_code) do
-    case Repo.query(
+    case Repo.query_recoverable(
            """
            INSERT INTO public.whatsapp_unreachable_numbers (phone_e164, twilio_code)
            VALUES ($1, $2)
