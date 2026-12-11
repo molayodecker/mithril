@@ -5,6 +5,7 @@ defmodule Mithril.WhatsApp.CoexistenceTest do
   alias Mithril.DirectAdminWhatsApp
   alias Mithril.Repo
   alias Mithril.WhatsApp.Coexistence
+  alias Mithril.WhatsApp.WorkerRemovedTemplate
 
   @phone "+233544415766"
   @phone_number_id "106540352242922"
@@ -144,6 +145,57 @@ defmodule Mithril.WhatsApp.CoexistenceTest do
                "businessPhoneE164" => @phone,
                "body" => "On the way"
              })
+  end
+
+  test "a worker removal template falls back to Cloud API text only in an open window" do
+    setup_inbox!()
+    previous = Application.get_env(:mithril, :twilio_template_worker_removed)
+    Application.put_env(:mithril, :twilio_template_worker_removed, "HXworkerremoved")
+    on_exit(fn -> restore(:twilio_template_worker_removed, previous) end)
+
+    parent = self()
+
+    Application.put_env(:mithril, :whatsapp_coexistence_request, fn _url, payload, _token ->
+      send(parent, {:cloud, payload})
+      {:ok, %{status: 200, body: %{"messages" => [%{"id" => "wamid.removed"}]}}}
+    end)
+
+    customer = "+233201111111"
+    admin = Ecto.UUID.bingenerate()
+
+    inbound = %{
+      direction: "inbound",
+      customer: customer,
+      business: @phone,
+      body: "Hello",
+      external_id: "wamid.old",
+      at: DateTime.add(DateTime.utc_now(), -25, :hour)
+    }
+
+    assert :ok = DirectAdminWhatsApp.record_coexistence_message(inbound)
+
+    assert {:error, :session_window_closed} =
+             WorkerRemovedTemplate.deliver(admin, customer, "Ama", "Househelp", "Client")
+
+    refute_received {:cloud, _}
+
+    assert :ok =
+             DirectAdminWhatsApp.record_coexistence_message(%{
+               inbound
+               | external_id: "wamid.recent",
+                 at: DateTime.utc_now()
+             })
+
+    assert :ok = WorkerRemovedTemplate.deliver(admin, customer, "Ama", "Househelp", "Client")
+    assert_received {:cloud, %{to: "233201111111", text: %{body: body}}}
+    assert body == WorkerRemovedTemplate.readable("Ama", "Househelp", "Client")
+
+    Repo.query!("ALTER TABLE public.whatsapp_inbox_messages DROP COLUMN sent_by_user_id")
+
+    assert {:ok, :ok} =
+             Repo.transaction(fn ->
+               WorkerRemovedTemplate.deliver(admin, customer, "Ama", "Househelp", "Client")
+             end)
   end
 
   test "stored history is not inserted twice" do

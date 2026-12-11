@@ -15,6 +15,7 @@ defmodule Mithril.DirectContracts do
   alias Mithril.GoogleReview
   alias Mithril.WhatsApp.ContractLetterTemplate
   alias Mithril.WhatsApp.WorkerAddedTemplate
+  alias Mithril.WhatsApp.WorkerRemovedTemplate
   alias Mithril.WhatsApp.InvoiceTemplate
   alias Mithril.DirectContracts.Letter
   alias Mithril.DirectContracts.WorkerRating
@@ -307,60 +308,19 @@ defmodule Mithril.DirectContracts do
          {:ok, contract_uid} <- dump_uuid(contract_id),
          {:ok, assignment_uid} <- dump_uuid(assignment_id) do
       transact(fn ->
-        case fetch!(
-               """
-               SELECT id
-               FROM public.direct_contract_assignments
-               WHERE id = $2 AND contract_id = $1
-               FOR UPDATE
-               """,
-               [contract_uid, assignment_uid]
-             ).rows do
-          [] -> Repo.rollback(:assignment_not_found)
-          [_] -> :ok
+        lock_contract_for_removal!(contract_uid)
+        lock_removable_assignment!(contract_uid, assignment_uid)
+        notice = removal_notice_row!(contract_uid, assignment_uid)
+
+        # Stage the delete before delivery. Competing writes cannot commit
+        # against this assignment while delivery is underway, and a required
+        # notice failure rolls back the assignment and worker letter changes.
+        id = delete_removed_assignment!(contract_uid, assignment_uid)
+
+        case removal_delivery(user_id, notice) do
+          {:error, reason} -> Repo.rollback(reason)
+          notified -> %{"id" => id, "notified" => notified == :ok}
         end
-
-        if assignment_count(
-             "SELECT COUNT(*) FROM public.direct_contract_advances WHERE assignment_id = $1",
-             [assignment_uid]
-           ) > 0 or
-             assignment_count(
-               "SELECT COUNT(*) FROM public.direct_contract_payday_lines WHERE assignment_id = $1",
-               [assignment_uid]
-             ) > 0 do
-          Repo.rollback(:assignment_has_payments)
-        end
-
-        if relation?("public.direct_contract_worker_letters") and
-             assignment_count(
-               "SELECT COUNT(*) FROM public.direct_contract_worker_letters WHERE assignment_id = $1",
-               [assignment_uid]
-             ) > 0 do
-          Repo.rollback(:assignment_has_letter)
-        end
-
-        # Even an unsent invoice may already have a persisted per-worker line.
-        # Preserve the invoice audit trail and report a useful conflict rather
-        # than allowing a foreign-key failure to surface as a database outage.
-        if relation?("public.direct_contract_invoice_lines") and
-             assignment_count(
-               "SELECT COUNT(*) FROM public.direct_contract_invoice_lines WHERE assignment_id = $1",
-               [assignment_uid]
-             ) > 0 do
-          Repo.rollback(:assignment_has_invoice)
-        end
-
-        %{rows: [[id]]} =
-          fetch!(
-            """
-            DELETE FROM public.direct_contract_assignments
-            WHERE id = $2 AND contract_id = $1
-            RETURNING id::text
-            """,
-            [contract_uid, assignment_uid]
-          )
-
-        %{"id" => id}
       end)
     end
   end
@@ -582,7 +542,7 @@ defmodule Mithril.DirectContracts do
                     l.provider_signer_name, l.provider_signed_at, l.provider_signature,
                     l.worker_signer_name, l.worker_signed_at, l.worker_signature
              FROM public.direct_contract_worker_letters l
-             JOIN public.direct_contract_assignments a ON a.id = l.assignment_id
+             LEFT JOIN public.direct_contract_assignments a ON a.id = l.assignment_id
              JOIN public.direct_contracts c ON c.id = l.contract_id
              WHERE l.public_token = $1
              """,
@@ -3092,7 +3052,7 @@ defmodule Mithril.DirectContracts do
                   l.provider_signer_name, l.provider_signed_at, l.provider_signature,
                   l.worker_signer_name, l.worker_signed_at, l.worker_signature
            FROM public.direct_contract_worker_letters l
-           JOIN public.direct_contract_assignments a ON a.id = l.assignment_id
+           LEFT JOIN public.direct_contract_assignments a ON a.id = l.assignment_id
            JOIN public.direct_contracts c ON c.id = l.contract_id
            WHERE l.worker_id = $1 AND l.sent_at IS NOT NULL
            ORDER BY l.sent_at DESC, l.letter_no DESC
@@ -3913,6 +3873,201 @@ defmodule Mithril.DirectContracts do
 
   defp assignment_count(sql, params) do
     fetch!(sql, params).rows |> hd() |> hd() |> int()
+  end
+
+  defp lock_contract_for_removal!(contract_uid) do
+    case fetch!("SELECT id FROM public.direct_contracts WHERE id = $1 FOR UPDATE", [
+           contract_uid
+         ]).rows do
+      [] -> Repo.rollback(:assignment_not_found)
+      [_] -> :ok
+    end
+
+    if relation?("public.direct_contract_letters") and
+         fetch!(
+           "SELECT 1 FROM public.direct_contract_letters WHERE contract_id = $1 AND sending_at IS NOT NULL",
+           [contract_uid]
+         ).rows != [] do
+      Repo.rollback(:letter_in_progress)
+    end
+  end
+
+  defp removal_delivery(_user_id, %{letters: 0}), do: :skipped
+
+  defp removal_delivery(user_id, notice) do
+    case deliver_removal_notice(user_id, notice) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        if notice.sent do
+          {:error, reason}
+        else
+          Logger.warning("contract removal note was not delivered: #{inspect(reason)}")
+          :skipped
+        end
+    end
+  end
+
+  defp deliver_removal_notice(user_id, notice) do
+    {:ok, admin_uid} = dump_uuid(user_id)
+
+    case present(notice.phone) do
+      nil ->
+        email_removal_notice(notice)
+
+      phone ->
+        case WorkerRemovedTemplate.deliver(
+               admin_uid,
+               phone,
+               notice.name,
+               notice.role,
+               notice.client
+             ) do
+          :ok ->
+            :ok
+
+          {:error, reason} ->
+            case email_removal_notice(notice) do
+              :ok -> :ok
+              {:error, :missing_phone} -> {:error, reason}
+              {:error, _email_reason} = error -> error
+            end
+        end
+    end
+  end
+
+  defp email_removal_notice(notice) do
+    case present(notice.email) do
+      nil ->
+        {:error, :missing_phone}
+
+      email ->
+        post_email(
+          email,
+          "You have been taken off the #{notice.client} contract",
+          "<p>#{html_escape(WorkerRemovedTemplate.readable(notice.name, notice.role, notice.client))}</p>"
+        )
+    end
+  end
+
+  defp delete_removed_assignment!(contract_uid, assignment_uid) do
+    if relation?("public.direct_contract_worker_letters") do
+      fetch!(
+        """
+        DELETE FROM public.direct_contract_worker_letters
+        WHERE assignment_id = $1 AND sent_at IS NULL
+        """,
+        [assignment_uid]
+      )
+    end
+
+    %{rows: [[id]]} =
+      fetch!(
+        """
+        DELETE FROM public.direct_contract_assignments
+        WHERE id = $2 AND contract_id = $1
+        RETURNING id::text
+        """,
+        [contract_uid, assignment_uid]
+      )
+
+    id
+  end
+
+  defp lock_removable_assignment!(contract_uid, assignment_uid) do
+    # Advance payouts lock the assignment before the contract. Fail fast if
+    # one has the assignment lock so neither transaction waits on the other.
+    case Repo.query(
+           """
+           SELECT id
+           FROM public.direct_contract_assignments
+           WHERE id = $2 AND contract_id = $1
+           FOR UPDATE NOWAIT
+           """,
+           [contract_uid, assignment_uid]
+         ) do
+      {:ok, %{rows: []}} ->
+        Repo.rollback(:assignment_not_found)
+
+      {:ok, %{rows: [_]}} ->
+        :ok
+
+      {:error, %Postgrex.Error{postgres: %{code: :lock_not_available}}} ->
+        Repo.rollback(:assignment_busy)
+
+      {:error, error} ->
+        Repo.rollback(error)
+    end
+
+    if assignment_count(
+         "SELECT COUNT(*) FROM public.direct_contract_advances WHERE assignment_id = $1",
+         [assignment_uid]
+       ) > 0 or
+         assignment_count(
+           "SELECT COUNT(*) FROM public.direct_contract_payday_lines WHERE assignment_id = $1",
+           [assignment_uid]
+         ) > 0 do
+      Repo.rollback(:assignment_has_payments)
+    end
+
+    # Even an unsent invoice may already have a persisted per-worker line.
+    # Preserve the invoice audit trail and report a useful conflict rather
+    # than allowing a foreign-key failure to surface as a database outage.
+    if relation?("public.direct_contract_invoice_lines") and
+         assignment_count(
+           "SELECT COUNT(*) FROM public.direct_contract_invoice_lines WHERE assignment_id = $1",
+           [assignment_uid]
+         ) > 0 do
+      Repo.rollback(:assignment_has_invoice)
+    end
+
+    :ok
+  end
+
+  defp removal_notice_row!(contract_uid, assignment_uid) do
+    {letter_count, sent_count} =
+      if relation?("public.direct_contract_worker_letters") do
+        {
+          "(SELECT COUNT(*)::integer FROM public.direct_contract_worker_letters l WHERE l.assignment_id = a.id)",
+          "(SELECT COUNT(*)::integer FROM public.direct_contract_worker_letters l WHERE l.assignment_id = a.id AND l.sent_at IS NOT NULL)"
+        }
+      else
+        {"0", "0"}
+      end
+
+    case fetch!(
+           """
+           SELECT COALESCE(NULLIF(btrim(p.fullname), ''), NULLIF(btrim(u.email), ''), 'Worker'),
+                  a.role_label,
+                  cl.name,
+                  NULLIF(btrim(u.phone), ''),
+                  NULLIF(btrim(u.email), ''),
+                  #{letter_count},
+                  #{sent_count}
+           FROM public.direct_contract_assignments a
+           JOIN public.users u ON u.id = a.worker_id
+           JOIN public.direct_contracts c ON c.id = a.contract_id
+           JOIN public.direct_contract_clients cl ON cl.id = c.client_id
+           LEFT JOIN public.profiles p ON p.id = u.id
+           WHERE a.id = $2 AND a.contract_id = $1
+           """,
+           [contract_uid, assignment_uid]
+         ).rows do
+      [[name, role, client, phone, email, letters, sent]] ->
+        %{
+          name: name,
+          role: role,
+          client: client,
+          phone: phone,
+          email: email,
+          letters: int(letters),
+          sent: int(sent) > 0
+        }
+
+      [] ->
+        Repo.rollback(:assignment_not_found)
+    end
   end
 
   defp assignment_with_notice(assignment, :skipped), do: Map.put(assignment, "notified", false)

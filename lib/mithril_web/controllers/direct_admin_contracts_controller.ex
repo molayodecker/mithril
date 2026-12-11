@@ -219,7 +219,7 @@ defmodule MithrilWeb.DirectAdminContractsController do
 
   operation(:remove_assignment,
     operation_id: "direct.removeAdminContractAssignment",
-    summary: "Remove a worker added by mistake when no payment or letter exists",
+    summary: "Remove a worker when no advance, payday, or invoice includes them",
     parameters: [
       id: [in: :path, schema: %Schema{type: :string, format: :uuid}, required: true],
       assignment_id: [in: :path, schema: %Schema{type: :string, format: :uuid}, required: true]
@@ -502,6 +502,7 @@ defmodule MithrilWeb.DirectAdminContractsController do
   defp error_response(:advance_not_due), do: {409, "advance_not_due"}
   defp error_response(:advance_already_paid), do: {409, "advance_already_paid"}
   defp error_response(:assignment_ended), do: {409, "assignment_ended"}
+  defp error_response(:assignment_busy), do: {409, "assignment_busy"}
   defp error_response(:assignment_has_payments), do: {409, "assignment_has_payments"}
   defp error_response(:assignment_has_letter), do: {409, "assignment_has_letter"}
   defp error_response(:assignment_has_invoice), do: {409, "assignment_has_invoice"}
@@ -510,6 +511,7 @@ defmodule MithrilWeb.DirectAdminContractsController do
   defp error_response(:invoice_delivery_in_progress), do: {409, "invoice_delivery_in_progress"}
   defp error_response(:contract_invoice_not_found), do: {404, "contract_invoice_not_found"}
   defp error_response(:letter_needs_worker), do: {422, "letter_needs_worker"}
+  defp error_response(:letter_in_progress), do: {409, "letter_in_progress"}
   defp error_response(:letter_already_sent), do: {409, "letter_already_sent"}
   defp error_response(:letter_already_signed), do: {409, "letter_already_signed"}
   defp error_response(:letter_not_active), do: {409, "letter_not_active"}
