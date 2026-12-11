@@ -17,7 +17,7 @@ defmodule Mithril.WhatsApp.WorkerRemovedTemplate do
   def name, do: @name
 
   def body do
-    "Hello {{1}}, Instaclean has taken you off {{3}}. You were {{2}}. Your Instaclean account stays."
+    "Hello {{1}}, Instaclean has taken you off the {{3}} contract. You were the {{2}} there, and your Instaclean account stays open."
   end
 
   def definition do
@@ -48,7 +48,7 @@ defmodule Mithril.WhatsApp.WorkerRemovedTemplate do
   def readable(name, role, client) do
     filled = variables(%{"workerName" => name, "roleLabel" => role, "clientName" => client})
 
-    "Hello #{filled["1"]}, Instaclean has taken you off #{filled["3"]}. You were #{filled["2"]}. Your Instaclean account stays."
+    "Hello #{filled["1"]}, Instaclean has taken you off the #{filled["3"]} contract. You were the #{filled["2"]} there, and your Instaclean account stays open."
   end
 
   def content_sid do

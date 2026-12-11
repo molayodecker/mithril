@@ -322,7 +322,7 @@ defmodule Mithril.DirectContractsTest do
     assert definition["types"]["twilio/text"]["body"] == WorkerRemovedTemplate.body()
 
     assert WorkerRemovedTemplate.readable(" Rebecca\nDompreh ", "Househelp", "SPECTRA SV GROUP") ==
-             "Hello Rebecca Dompreh, Instaclean has taken you off SPECTRA SV GROUP. You were Househelp. Your Instaclean account stays."
+             "Hello Rebecca Dompreh, Instaclean has taken you off the SPECTRA SV GROUP contract. You were the Househelp there, and your Instaclean account stays open."
   end
 
   test "a weekly advance credits the wallet, payday pays the remainder, and the loan book stays empty" do
